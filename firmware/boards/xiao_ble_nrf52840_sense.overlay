@@ -1,0 +1,13 @@
+/* This XIAO-style board gets very hot running our firmware but not in its
+ * bootloader. Experiment: turn off both of the nRF52840's DC-DC converters,
+ * which the stock XIAO board files enable. The chip then uses its LDOs.
+ */
+#include <zephyr/dt-bindings/regulator/nrf5x.h>
+
+&reg0 {
+	status = "disabled";
+};
+
+&reg1 {
+	regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
+};

@@ -1,0 +1,10 @@
+/* Simulator only: a pretend button. The colours are printed instead of shown. */
+/ {
+	lamp_button: lamp-button {
+		compatible = "gpio-keys";
+
+		button: button {
+			gpios = <&gpio0 29 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		};
+	};
+};

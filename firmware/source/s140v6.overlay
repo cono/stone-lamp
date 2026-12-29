@@ -1,0 +1,7 @@
+/* For boards whose INFO_UF2.TXT says "S140 6.x": programs start at 0x26000. */
+/delete-node/ &reserved_partition_0;
+/delete-node/ &code_partition;
+/delete-node/ &storage_partition;
+/delete-node/ &boot_partition;
+
+#include <nordic/nrf52840_partition_uf2_sdv6.dtsi>
