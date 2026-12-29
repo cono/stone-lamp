@@ -61,6 +61,7 @@ test('mistakes are explained', () => {
   says('x = 1 $ 2', /don't understand "\$"/);
   says('x = hold(1)', /own line/);
   says('x = ' + '1+('.repeat(20) + '1' + ')'.repeat(20) + '\nrgb(x,x,x)', /nested too deeply/);
+  says('a=1;b=1;c=1;d=1;e=1;rgb(a,b,c)', /too many variables, 4 is the most/);
   says('rgb(0,0,0)\n'.repeat(80), /Too long/);
   assert.throws(() => compileSteps('mauve 3'), /mauve/);
   assert.throws(() => compileSteps('blue 0 fade 0'), /0 seconds/);
@@ -72,7 +73,7 @@ test('the lamp refuses damaged bytes', () => {
   assert.match(check(Uint8Array.of(2, 0xee)), /Unknown opcode/);
   assert.match(check(Uint8Array.of(2, OPS.ADD[0])), /runs empty/);
   assert.match(check(Uint8Array.of(2, OPS.F32[0], 0)), /cut off/);
-  assert.match(check(Uint8Array.of(2, OPS.LOAD[0], 16)), /No such variable/);
+  assert.match(check(Uint8Array.of(2, OPS.LOAD[0], 4)), /No such variable/);
   assert.match(check(Uint8Array.of(2, OPS.TIME[0])), /left on the stack/);
   assert.match(check(Uint8Array.of(1, 0, 0, 5)), /Damaged/);
 });
@@ -89,6 +90,15 @@ test('steps fade, hold and stop after the last repeat', () => {
 test('variables survive from one step to the next', () => {
   const p = new Player(compileFormula('n = n + 1; rgb(n/4, 0, 0); hold(1)'));
   assert.deepEqual([0, 1, 2].map((t) => p.colorAt(t)[0]), [0.25, 0.5, 0.75]);
+});
+
+test('variables start at 0, and t == 0 can give another first value', () => {
+  const run = (text) => {
+    const m = new Machine(compileFormula(text + '; rgb(v, v, v)'));
+    return [0, 0.02, 0.04].map((t) => { m.step(t); return m.vars[0]; });
+  };
+  assert.deepEqual(run('v = v * 0.5'), [0, 0, 0]);
+  assert.deepEqual(run('v = if(t == 0, 1, v * 0.5)'), [1, 0.5, 0.25]);
 });
 
 test('every example compiles and plays for a minute', () => {

@@ -41,7 +41,8 @@ const HELP = {
   steps: 'Colour, seconds, and an optional fade to the next colour. End with x10 to play it 10 times.',
   formula: 'Runs once per step. Set the colour with hsv(hue 0-360, saturation 0-1, brightness 0-1) or rgb(0-1, 0-1, 0-1). ' +
     'fade(seconds) glides to that colour, hold(seconds) stays on it; without them a step lasts 0.02 s. ' +
-    't is seconds since the start. Variables start at 0 and keep their value. ' +
+    't is seconds since the start. Up to 4 variables, with any names. They start at 0 and keep their value; ' +
+    'for another first value write v = if(t == 0, 1, v*0.99). ' +
     'Also: + - * / % ^, < <= > >= == !=, and or not, sin cos exp sqrt abs floor min max, random(from, to), if(test, yes, no), pi, tau.',
 };
 let mode, player = null, started = 0, bytes = null;

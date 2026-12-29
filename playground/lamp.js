@@ -6,7 +6,7 @@
 'use strict';
 
 const KIND_STEPS = 1, KIND_FORMULA = 2;
-const MAX_BYTES = 512, MAX_STACK = 16, MAX_VARS = 16, MAX_STEPS = 32;
+const MAX_BYTES = 512, MAX_STACK = 16, MAX_VARS = 4, MAX_STEPS = 32;
 const MAX_SECONDS = 3600, MIN_STEP = 0.02;
 
 /* name: [opcode, values taken from the stack, values put back] */

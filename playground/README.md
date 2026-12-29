@@ -28,7 +28,7 @@ Here the fade leads *to* the colour, while people write the fade that comes *aft
 |---|---|---|
 | `01` n | U8 | → n (0 to 255) |
 | `02` 4 bytes | F32 | → number |
-| `03` i | LOAD | → variable i (0 to 15) |
+| `03` i | LOAD | → variable i (0 to 3) |
 | `04` i | STORE | a → |
 | `05` | TIME | → seconds since the start |
 | `10` to `15` | ADD SUB MUL DIV MOD POW | a b → result |
@@ -47,7 +47,8 @@ Here the fade leads *to* the colour, while people write the fade that comes *aft
 
 ## Rules
 
-- All numbers are 32-bit floats. The stack holds 16 values, and there are 16 variables, all 0 at the start.
+- All numbers are 32-bit floats. The stack holds 16 values, and a program can have 4 variables, with any names.
+- Variables are 0 at the start. For another first value, use `t`, which is 0 only in the first step: `v = if(t == 0, 1, v*0.99)`.
 - The whole formula runs once per step. Variables keep their values, the outputs don't: fade and hold go back to 0.
 - There are no jumps, so every program ends. `if` calculates both answers and keeps one.
 - For the same reason, one check when the program arrives (`check()`) proves that the stack stays within bounds. The machine itself then needs no checks.
