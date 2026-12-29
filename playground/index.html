@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Stone Lamp playground</title>
+<style>
+  body { margin: 0 auto; max-width: 1100px; padding: 24px; background: #121018; color: #e6e1da;
+         font: 16px/1.5 system-ui, sans-serif; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  h1 { grid-column: 1 / -1; margin: 0; font-size: 22px; font-weight: 600; }
+  canvas { width: 100%; }
+  textarea { width: 100%; height: 11em; box-sizing: border-box; padding: 12px; resize: vertical;
+             background: #1d1a26; color: inherit; border: 1px solid #4a4458; border-radius: 6px;
+             font: 14px/1.5 ui-monospace, monospace; }
+  button { background: #2a2536; color: inherit; border: 1px solid #4a4458; border-radius: 6px;
+           padding: 6px 12px; margin: 0 6px 8px 0; font: inherit; font-size: 14px; cursor: pointer; }
+  button[aria-pressed=true] { background: #d9a441; border-color: #d9a441; color: #121018; }
+  #message { min-height: 1.5em; margin: 6px 0; }
+  #message.bad { color: #ff9b85; }
+  pre { font: 13px/1.5 ui-monospace, monospace; max-height: 16em; overflow: auto; margin: 0; color: #b5aec2; }
+  .help { font-size: 14px; color: #b5aec2; }
+  @media (max-width: 760px) { body { grid-template-columns: 1fr; } }
+</style>
+<h1>Stone Lamp playground</h1>
+<canvas id="lamp" width="700" height="700"></canvas>
+<main>
+  <div id="modes">
+    <button data-mode="steps">Colour steps</button><button data-mode="formula">Formula</button>
+  </div>
+  <div id="examples"></div>
+  <textarea id="text" spellcheck="false" aria-label="Program"></textarea>
+  <div id="message" role="status"></div>
+  <button id="restart">Start again</button>
+  <p class="help" id="help"></p>
+  <pre id="bytes"></pre>
+</main>
+<script src="lamp.js"></script>
+<script src="examples.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const HELP = {
+  steps: 'Colour, seconds, and an optional fade to the next colour. End with x10 to play it 10 times.',
+  formula: 'Runs once per step. Set the colour with hsv(hue 0-360, saturation 0-1, brightness 0-1) or rgb(0-1, 0-1, 0-1). ' +
+    'fade(seconds) glides to that colour, hold(seconds) stays on it; without them a step lasts 0.02 s. ' +
+    't is seconds since the start. Variables start at 0 and keep their value. ' +
+    'Also: + - * / % ^, < <= > >= == !=, and or not, sin cos exp sqrt abs floor min max, random(from, to), if(test, yes, no), pi, tau.',
+};
+let mode, player = null, started = 0, bytes = null;
+
+function restart() {
+  player = bytes && new Lamp.Player(bytes);
+  started = performance.now();
+}
+
+function compile() {
+  try {
+    bytes = (mode === 'steps' ? Lamp.compileSteps : Lamp.compileFormula)($('text').value);
+    $('message').textContent = `${bytes.length} bytes to send`;
+    $('message').className = '';
+    $('bytes').textContent = Lamp.listing(bytes).map(([b, s]) => b.padEnd(28) + s).join('\n');
+    restart();
+  } catch (e) {
+    if (!(e instanceof Lamp.LampError)) throw e;
+    $('message').textContent = e.message; // the last good program keeps playing
+    $('message').className = 'bad';
+  }
+}
+
+function setMode(next) {
+  mode = next;
+  for (const b of $('modes').children) b.setAttribute('aria-pressed', b.dataset.mode === mode);
+  $('help').textContent = HELP[mode];
+  $('examples').replaceChildren(...Object.entries(EXAMPLES[mode]).map(([name, text]) => {
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.onclick = () => { $('text').value = text; compile(); };
+    return b;
+  }));
+  $('examples').firstChild.click();
+}
+
+/* ---------- The picture: dark lamp, then lit lamp and tinted glow by brightness ---------- */
+
+const load = (name) => Object.assign(new Image(), { src: `../images/lamp_${name}.webp` });
+const off = load('off'), on = load('on'), glow = load('glow');
+const ctx = $('lamp').getContext('2d'), size = $('lamp').width;
+const tint = Object.assign(document.createElement('canvas'), { width: size, height: size }).getContext('2d');
+
+function draw(color) {
+  const bright = Math.max(...color);
+  ctx.clearRect(0, 0, size, size);
+  ctx.filter = 'brightness(0.45)';
+  ctx.drawImage(off, 0, 0, size, size);
+  ctx.filter = 'none';
+  if (bright === 0) return;
+  ctx.globalAlpha = bright;
+  ctx.drawImage(on, 0, 0, size, size);
+  tint.globalCompositeOperation = 'copy';
+  tint.drawImage(glow, 0, 0, size, size);
+  tint.globalCompositeOperation = 'source-in';
+  tint.fillStyle = `rgb(${color.map((x) => Math.round(255 * x / bright)).join()})`;
+  tint.fillRect(0, 0, size, size);
+  for (let i = 0; i < 2; i++) ctx.drawImage(tint.canvas, 0, 0);
+  ctx.globalAlpha = 1;
+}
+
+function frame(now) {
+  draw((player && player.colorAt(Math.max(0, now - started) / 1000)) || [0, 0, 0]);
+  requestAnimationFrame(frame);
+}
+
+$('text').oninput = compile;
+$('restart').onclick = restart;
+$('modes').onclick = (e) => e.target.dataset.mode && setMode(e.target.dataset.mode);
+setMode('formula');
+requestAnimationFrame(frame);
+</script>
+</html>

@@ -8,6 +8,7 @@ A battery night lamp that lights a natural stone from below, and the Android app
 |---|---|
 | [`android/`](android) | The phone app: Kotlin and Compose, built with the Kotlin Toolchain |
 | [`firmware/`](firmware) | The lamp's program for the nRF52840: C, Zephyr / nRF Connect SDK v3.4.3 |
+| [`playground/`](playground) | An experiment: try light effects in the browser |
 | [`images/`](images) | Pictures of the lamp |
 
 ## Build
