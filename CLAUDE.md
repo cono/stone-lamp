@@ -6,6 +6,8 @@ A battery night lamp that lights a natural stone from below, and the Android app
 |---|---|
 | `android/` | The app. Open this folder in Android Studio, not the top one |
 | `firmware/` | The nRF52840 firmware (Zephyr, nRF Connect SDK) |
+| `cli/` | `cli/lamp`: controls the lamp from this Linux computer, for testing |
+| `playground/` | Light effects in the browser; its README is the specification of the program format |
 | `images/` | Pictures of the lamp |
 
 ## How to work with me
@@ -29,15 +31,16 @@ A battery night lamp that lights a natural stone from below, and the Android app
 
 | Lamp is | Short press | Long press |
 |---|---|---|
-| Off | Plays the saved program | Witch mode |
+| Off | Plays the saved program | Learning mode (slow blue breathing) |
 | Playing | Off | Witch mode |
-| Witch mode | Back to the program | Nothing |
+| Witch mode | Off | Back to the program |
+| Learning mode | Off | Forgets all phones (two red blinks), stays in learning mode |
 
 "Off" is a light sleep. The lamp still announces itself about once a second, so the phone can switch it on, and connecting then can take a second or two.
 
-### Where the hardware stands (2026-12-29)
+### Where the hardware stands (2027-01-01)
 
-- The test firmware runs on an nRF52840 dev board (XIAO nRF52840 Sense compatible) on a breadboard. LED, button and phone on/off work on the real board.
+- The test firmware runs on an nRF52840 dev board (XIAO nRF52840 Sense compatible) on a breadboard. LED, button, pairing and programs sent with `cli/lamp` work on the real board.
 - Two circuit boards are laid out in KiCad but not ordered. They wait until the FDC2214 works with the nRF52840; the sensor module had not arrived when last reported.
 - On this dev board, always keep both DC/DC converters off in firmware (`reg0` disabled, `reg1` in LDO mode). With the stock settings it gets very hot.
 - The enclosure and KiCad files are not in this repository. Ask me where they are if you need them.
@@ -45,39 +48,37 @@ A battery night lamp that lights a natural stone from below, and the Android app
 ## What the app should do
 
 1. **Colour programs:** build small programs and send them to the lamp, for example blue 3 s, red 2 s, with gradual fades.
-2. **Sleep timer:** choose how long a program runs before the lamp switches itself off, for example 2 hours while falling asleep. The firmware can't do this yet; it only has a repeat count.
-3. **Witch mode:** the hue follows the side my hand is on, and the brightness follows how close it is. In the plan, only the app or a long press starts it, because the sensors use battery. Until the sensor is connected, the firmware shows a fast rainbow instead.
+2. **Sleep timer:** choose how long a program runs before the lamp switches itself off, for example 2 hours while falling asleep. The firmware can't do this yet; only colour steps can have a repeat count.
+3. **Witch mode:** the hue follows the side my hand is on, and the brightness follows how close it is. Only the app or a long press while the lamp is on starts it, because the sensors use battery. Until the sensor is connected, the firmware shows a fast rainbow instead.
 
-Undecided: a buzzer that gets more annoying as hands come closer, and how to stop strangers from controlling the lamp (there is no pairing or password yet).
+Undecided: a buzzer that gets more annoying as hands come closer, and whether the lamp should accept connections only from remembered phones outside learning mode. Today a stranger can take the only connection for 5 s at a time, and when all 8 places are full, a stranger's refused pairing makes the lamp forget the least recently used phone.
 
 ## How the app talks to the lamp
 
-This describes the current test firmware and may change for the final lamp.
+The design and its reasons are in `docs/superpowers/specs/2026-12-30-lamp-protocol-design.md`.
 
-- The Bluetooth LE name is `Stone Lamp`. It accepts one phone at a time.
-- It uses the Nordic UART Service, `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`:
-  - write to `6E400002-B5A3-F393-E0A9-E50E24DCCA9E`
-  - replies arrive as notifications from `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`
-- Commands are lines of text. End each with `\n`; without it the lamp waits 0.4 s before acting. Longest line: 1023 characters.
+- The Bluetooth LE name is `Stone Lamp`. It accepts one phone at a time, so the app should disconnect soon after I leave it.
+- The lamp has its own service, `9c47de7a-3ab5-427c-80b2-ce803309c4c7`. Its values have the same UUID with another first group:
 
-| Send | The lamp |
-|---|---|
-| `play blue 3, red 2, yellow 5` | Saves and plays this program forever |
-| `play blue 3 fade 2, #ff8000 2 fade 0` | `fade` is the seconds of change to the next colour; 1 if left out |
-| `play red 1, white 1 x10` | Plays 10 times, then switches off. `x10` must come last |
-| `on`, `off`, `witch`, `status` | Does what it says and answers `Lamp: off`, `Lamp: program` or `Lamp: witch` |
-| `witch off` | Leaves Witch mode, back to the program |
+| Value | First group | The phone can | Contents |
+|---|---|---|---|
+| State | `9c47de7b` | read, write, watch | 1 byte: 0 off, 1 program, 2 Witch mode |
+| Program | `9c47de7c` | read, write | The compiled program, at most 512 bytes |
+| Info | `9c47de7d` | read | Format version (1 byte, now 1), then the largest program (2 bytes, little-endian) |
 
-- `play` answers `Saved and playing`, or a sentence saying what is wrong.
-- Colours: red, orange, yellow, green, cyan, blue, purple, pink, white, black, or `#rrggbb`.
-- At most 32 steps, and at most 3600 s for each time. Decimals such as `0.5` work.
-- After the last step the program fades back to the first one and repeats. An in-app preview should do the same.
+- **The phone compiles, the lamp runs bytes.** A program is colour steps (at most 32) or a formula that calculates the next step (at most 4 variables; say so in the app's help). `playground/README.md` describes the bytes, and `playground/lamp.js` is the compiler to port to Kotlin.
+- Every write is confirmed. Error `0x80` means a bad program, `0x81` an unknown state, `0xfc` a phone that may not control the lamp. After an error nothing has changed.
+- A good program is saved and starts to play, also when the lamp was off. Programs play forever, except colour steps with a repeat count such as `x10`.
+- **Pairing** works only in learning mode, which lasts 60 s and ends after one phone. There is no code to compare. State and Program need it; Info doesn't. Write only after pairing has finished: a write before that gets `0xfc`.
+- The lamp remembers 8 phones. Outside learning mode it closes a connection that isn't encrypted within 5 s.
+- A phone that the lamp has forgotten must forget the lamp in its Bluetooth settings too, before it can pair again.
 
 ## The firmware
 
 - Run `make` in `firmware/` to see the targets: `make build`, `make flash`. The build also checks that the heat fix (both DC/DC converters off) is in it.
 - Build for `xiao_ble`, not `xiao_ble/nrf52840/sense`: that target ignores `source/boards/xiao_ble.*`, which hold the pins and the heat fix.
-- `source/src/program.c` reads the colour programs. If the commands change, update "How the app talks to the lamp" above.
+- `make test` checks the plain C logic (`program.c`, `player.c`, `modes.c`, `effects.c`, `button.c`) on this computer, against `playground/lamp.js`. `radio.c` and `main.c` have no automated tests; try them on the board.
+- If the program format changes, change `playground/lamp.js`, `playground/README.md` and `source/src/program.c` together. If the Bluetooth values change, update "How the app talks to the lamp" above and `cli/`.
 - Toolchain notes for all my nRF projects are in `~/nrf/CLAUDE.md`, on my computer only.
 
 ## The app

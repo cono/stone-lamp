@@ -1,8 +1,8 @@
 # Lamp test on the breadboard, nRF52840
 
-What it tries: the agreed LED, the button, a colour program sent from the phone and kept without power, and switching the lamp on from the phone while it sleeps.
+What it tries: the agreed LED, the button, light programs sent over Bluetooth and kept without power, and pairing, so that strangers can't control the lamp.
 
-**State:** the program builds, and its logic and Bluetooth were tried in a simulator. It has not run on a real board yet.
+**State:** tried on the real board on 2027-01-01, with the button and with [`cli/lamp`](../cli/README.md) from a Linux computer. The phone app doesn't talk to it yet.
 
 ## You need
 
@@ -23,14 +23,13 @@ Do not connect a battery to the board in this test.
 
 ## 2. Put the program on the board, before wiring
 
-1. Plug the board into the computer. Press the tiny RST button twice, quickly. A USB drive should appear.
-2. Open `INFO_UF2.TXT` on that drive and find the SoftDevice line.
-   - `S140 7.x`: copy `stone-lamp-for-S140-7.uf2` onto the drive.
-   - `S140 6.x`: copy `stone-lamp-for-S140-6.uf2`.
-   - Anything else, or no drive: stop and send me what you see.
-3. The drive disappears by itself. That is normal: the lamp program has started.
+1. Plug the board straight into the computer with a cable that carries data.
+2. Run `make flash` in this folder. It builds the program and then waits for the board.
+3. Press the tiny RST button twice, quickly. A USB drive appears and the program is copied. Don't touch the board or the cable until `make` has finished.
 
-Took the wrong file? Press RST twice again and copy the other one.
+If it says `NOT flashed`, try another cable and repeat. The board can always be flashed again.
+
+This program is for boards with SoftDevice `S140 7.x`; the file `INFO_UF2.TXT` on the drive says which one yours has. For `S140 6.x` see "For building it yourself".
 
 ## 3. Wire it
 
@@ -46,48 +45,51 @@ Plug in USB. The LED shows red, green, blue for half a second each, then goes da
 
 | Lamp is | Short press | Long press (0.8 s) |
 |---|---|---|
-| Off | Plays the saved program | Witch mode |
+| Off | Plays the saved program | Learning mode: slow blue breathing |
 | Playing | Off | Witch mode |
-| Witch mode | Back to the program | Nothing |
+| Witch mode | Off | Back to the program |
+| Learning mode | Off | Forgets all phones: two red blinks, then learning starts again |
 
 There is no hand sensor yet, so Witch mode shows a fast rainbow instead.
 
 Without a button: put one wire in j3 and one in a5, and touch their free ends together.
 
-## 5. Phone (Android)
+## 5. Bluetooth
 
-1. Install **Serial Bluetooth Terminal** by Kai Morich from the Play Store.
-2. In the app: menu, Devices, Bluetooth LE, Scan. Tap **Stone Lamp**. You do not pair it in Android's own Bluetooth settings.
-3. Type a line and send it:
+Only phones and computers that paired with the lamp can control it.
 
-| You send | The lamp |
-|---|---|
-| `play blue 3, red 2, yellow 5` | Plays and saves this program, forever |
-| `play blue 3 fade 2, red 2 fade 0` | Fade = seconds of gradual change to the next colour. Without it, 1 second |
-| `play red 1, white 1 x10` | Plays it 10 times, then switches off |
-| `on`, `off`, `witch`, `status` | Does what it says |
+1. With the lamp off, hold the button until the light breathes blue. This is learning mode. It lasts 60 seconds.
+2. Pair: from Linux with `cli/lamp pair`, from a phone with an app such as **nRF Connect**. Two green pulses mean that it worked.
 
-Colours: red, orange, yellow, green, cyan, blue, purple, pink, white, black, or any colour as `#ff8000`. At most 32 steps.
+[`cli/README.md`](../cli/README.md) lists the commands for sending programs. Serial Bluetooth Terminal, which the first test used, no longer works: the lamp now has its own Bluetooth service.
 
-Anyone nearby can connect: this test has no password. The real lamp needs one decided.
+- The lamp remembers 8 phones. A ninth replaces the one that has gone unused the longest.
+- It takes one connection at a time.
+- Outside learning mode it refuses to pair, and closes a connection from a stranger after 5 seconds. The light doesn't react.
+- After "forget all phones", a phone must also forget the lamp in its own Bluetooth settings before it can pair again.
+- If you see a pairing that you didn't start, forget all phones and then cut the power for a moment.
+- If a program can't be saved, the lamp plays it but says nothing. It is then gone after a power cut.
 
 ## 6. What to try
 
 1. LED: do the colours and the fade look right in the stone?
-2. Send a program. Unplug USB, plug it in again, press the button. The same program should play.
-3. Send `off`, close the app, wait a minute. Open it, connect, send `on`. How many seconds did it take?
-4. Walk away with the phone. Where does it stop connecting?
+2. Send a program. Unplug USB, plug it in again, press the button. The same program should play, and the computer should still be paired.
+3. Walk away with the phone. Where does it stop connecting?
 
 ## Why it works this way
 
-- **Sleep:** when the lamp is off, the chip sleeps and wakes about once a second to say "I'm here" for a moment. Your phone needs to catch one of those, so connecting can take a second or two.
+- **Sleep:** when the lamp is off, the chip sleeps and wakes about once a second to say "I'm here" for a moment. Your phone needs to catch one of those, so connecting can take a second or two, or longer with a weak signal.
 - **Do not measure battery life with this board.** It has its own voltage regulator, memory chip and charger that the lamp will not have, and some of its power saving is switched off here because I can't confirm which parts it has.
-- **Two files:** boards like this are sold with one of two versions of Nordic's radio software. Our program must start right behind it, and the two versions differ in size.
+- **S140 6.x or 7.x:** boards like this are sold with one of two versions of Nordic's radio software. Our program must start right behind it, and the two versions differ in size.
 - **LED on when the pin is low:** the long leg sits on 3V3, and current flows when the pin pulls the other end down. In the real lamp transistors do this, and there high means on.
 
 ## For building it yourself (optional)
 
-Source is in `source/`. It uses Zephyr 4.5.1, Nordic's counterpart to ESP-IDF. Pins and polarity are in `source/boards/xiao_ble.overlay`.
+Source is in `source/`. It uses nRF Connect SDK v3.4.3, which contains Zephyr, Nordic's counterpart to ESP-IDF. Pins and polarity are in `source/boards/xiao_ble.overlay`.
 
-    west build -b xiao_ble source
-    west build -b xiao_ble source -- -DEXTRA_DTC_OVERLAY_FILE=s140v6.overlay
+    make build    # also checks that the board won't get hot
+    make test     # tests the logic on this computer, needs gcc and Node
+
+For a board with `S140 6.x`, in `make shell` (not tried with this version):
+
+    west build -p always -d build-s140v6 -b xiao_ble source -- -DEXTRA_DTC_OVERLAY_FILE=s140v6.overlay

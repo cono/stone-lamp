@@ -8,7 +8,8 @@ A battery night lamp that lights a natural stone from below, and the Android app
 |---|---|
 | [`android/`](android) | The phone app: Kotlin and Compose, built with the Kotlin Toolchain |
 | [`firmware/`](firmware) | The lamp's program for the nRF52840: C, Zephyr / nRF Connect SDK v3.4.3 |
-| [`playground/`](playground) | An experiment: try light effects in the browser |
+| [`cli/`](cli) | Controls the lamp from a Linux computer, for testing |
+| [`playground/`](playground) | Try light effects in the browser. Also describes the format of the programs |
 | [`images/`](images) | Pictures of the lamp |
 
 ## Build
@@ -18,7 +19,7 @@ A battery night lamp that lights a natural stone from below, and the Android app
 
 Open the `android` folder in Android Studio, not the top folder. In `firmware`, `make` alone lists all targets.
 
-Both halves are work in progress: the lamp runs on a breadboard, and the app does not talk to it yet.
+Both halves are work in progress: the lamp runs on a breadboard, and the app does not talk to it yet. Until it does, `cli/lamp` plays the phone's part.
 
 ## Licence
 

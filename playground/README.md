@@ -2,11 +2,11 @@
 
 Try lamp programs in the browser: open `index.html`. Nothing to install. Tests: `node --test`.
 
-**This is an experiment.** The firmware doesn't read these bytes yet, and the format may still change.
+The lamp runs these same bytes. This file describes the format, and `lamp.js` is the reference: the tests in `firmware/test/` compare the lamp's C code with it. To send a program to a real lamp from Linux, see [`cli/`](../cli/README.md).
 
 | File | What is in it |
 |---|---|
-| `lamp.js` | Text to bytes (the phone's job, to be moved to Kotlin) and bytes to light (the lamp's job, to be moved to C) |
+| `lamp.js` | Text to bytes (the phone's job, to be moved to Kotlin) and bytes to light (the lamp's job, in C in `firmware/source/src/`) |
 | `examples.js` | Example programs |
 | `index.html` | The page |
 
