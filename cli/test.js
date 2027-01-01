@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const {
@@ -427,4 +428,18 @@ test('pair says "Connecting..." before it searches', async (t) => {
   };
   await assert.rejects(perform({ name: 'pair' }, { run, spawn }), /enough/);
   assert.deepEqual(happened, ['Connecting...', 'search']);
+});
+
+test('the example files compile, and include every example of the playground', () => {
+  const PLAYGROUND = require('../playground/examples.js');
+  for (const [kind, compile] of Object.entries({ steps: compileSteps, formula: compileFormula })) {
+    const folder = path.join(__dirname, 'examples', kind);
+    const files = new Map(fs.readdirSync(folder)
+      .map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8').trim()]));
+    for (const [name, text] of files) assert.doesNotThrow(() => compile(text), name);
+    for (const [name, text] of Object.entries(PLAYGROUND[kind])) {
+      const file = `${name.toLowerCase().replaceAll(' ', '-')}.txt`;
+      assert.equal(files.get(file), text, file);
+    }
+  }
 });

@@ -1,0 +1,5 @@
+# picks a colour, glides to it, rests. Wakes the chip least.
+hue = (hue + random(60, 180)) % 360
+hsv(hue, 0.9, random(0.4, 1))
+fade(random(1, 4))
+hold(random(0.5, 2))

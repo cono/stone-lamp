@@ -23,11 +23,17 @@ A connection can take half a minute when the signal is weak. The lamp takes one 
 | `cli/lamp status` | Prints `off`, `program` or `witch` |
 | `cli/lamp watch` | Prints the state, then each change, until Ctrl+C |
 | `cli/lamp steps 'blue 3, red 2'` | Sends colour steps |
-| `cli/lamp formula rainbow.txt` | Sends a formula from a file |
+| `cli/lamp formula cli/examples/formula/rainbow.txt` | Sends a formula from a file |
 | `cli/lamp read` | Lists the instructions of the program in the lamp |
 | `cli/lamp raw 02ee` | Sends exact bytes, to see that the lamp refuses bad ones |
 
 Steps and formulas are written as in [`playground/`](../playground/README.md).
+
+[`examples/`](examples) has programs to start from: `formula/` and `steps/`. The `steps` command takes text, not a file, so let the shell read it:
+
+```
+cli/lamp steps "$(cat cli/examples/steps/sunset.txt)"
+```
 
 ## If something goes wrong
 
