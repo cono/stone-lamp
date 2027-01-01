@@ -75,6 +75,10 @@ test('awkward maths gives the same answers', () => {
     compileFormula(`x = ${text}\nrgb(${text}, x, x/360)\nhold(${text})`)]));
 });
 
+test('huge numbers give the same remainder and the same hue', () => {
+  compare(['rgb((exp(50) % 7)/7, 0, 0)', 'hsv(exp(50), 1, 1)'].map((text) => [text, compileFormula(text)]));
+});
+
 test('operators and functions that no example uses', () => {
   compare([['all', compileFormula(`n = n + 1
 a = (n < 3) + (n <= 3)*2 + (n > 5)*4 + (n >= 5)*8 + (n == 4)*16 + (n != 4)*32

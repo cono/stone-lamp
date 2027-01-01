@@ -50,6 +50,11 @@ test('awkward maths never leaves the lamp without a number', () => {
   assert.deepEqual(step, { color: [0, 0, 0], fade: 0, hold: 0.02 });
 });
 
+test('% is exact also for huge numbers', () => {
+  assert.equal(value('exp(50) % 7'), 2);
+  assert.equal(value('5 % exp(1000)'), 0); // an infinite divisor gives no number
+});
+
 test('mistakes are explained', () => {
   const says = (text, pattern) => assert.throws(() => compileFormula(text), pattern);
   says('x = 1', /Set a colour/);

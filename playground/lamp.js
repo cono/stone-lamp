@@ -231,7 +231,13 @@ function check(bytes) {
 
 const f32 = Math.fround;
 const clamp = (x, low, high) => (x > low ? (x < high ? x : high) : low); // NaN gives low
-const floorMod = (a, b) => (b === 0 ? 0 : a - b * Math.floor(a / b));
+/* `a % b` is exact for any size. The sign then follows the divisor. */
+function floorMod(a, b) {
+  if (b === 0) return 0;
+  if (!Number.isFinite(b)) return NaN;
+  const rest = a % b;
+  return rest && (rest < 0) !== (b < 0) ? rest + b : rest;
+}
 
 /* Every step ends up here: times in whole milliseconds, and never too short. */
 function makeStep(color, fade, hold) {
