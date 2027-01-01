@@ -59,9 +59,12 @@ static bool learning; /* only the main loop changes it */
 static bool may_pair; /* ends with the first pairing, before `learning` does */
 static bool new_phone; /* paired, and the loop has not taken it yet */
 
-/* A pairing that finished too late. The loop makes the lamp forget it. */
-static bool late_waits;
-static bt_addr_le_t late_phone;
+/* A phone that tried to pair but may not stay remembered: it finished too late
+ * or not at all. Zephyr can still hold a key for it. The loop makes the lamp
+ * forget it before announcing again, so one note is enough.
+ */
+static bool unwanted_waits;
+static bt_addr_le_t unwanted_phone;
 
 static void limit_over(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(limit_work, limit_over);
@@ -143,7 +146,9 @@ static enum bt_security_err pairing_accept(struct bt_conn *conn,
 	bool accept;
 
 	k_mutex_lock(&phone_lock, K_FOREVER);
-	accept = may_pair && conn == phone && !link.closing;
+	/* The empty address means "all phones" to bt_unpair, so nobody may have it. */
+	accept = may_pair && conn == phone && !link.closing &&
+		 !bt_addr_le_eq(bt_conn_get_dst(conn), BT_ADDR_LE_ANY);
 	if (accept) {
 		link.pairing = RUNNING;
 	}
@@ -165,8 +170,8 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 		link.trusted = true;
 		new_phone = true;
 	} else if (bonded) {
-		bt_addr_le_copy(&late_phone, bt_conn_get_dst(conn));
-		late_waits = true;
+		bt_addr_le_copy(&unwanted_phone, bt_conn_get_dst(conn));
+		unwanted_waits = true;
 	}
 	k_mutex_unlock(&phone_lock);
 	if (!welcome) {
@@ -203,7 +208,10 @@ static void security_changed(struct bt_conn *conn, bt_security_t level, enum bt_
 		if (link.trusted || link.pairing == RUNNING) {
 			/* nothing new, or `pairing_complete` decides */
 		} else if (link.pairing == NOT_TRIED && !learning) {
-			link.trusted = true; /* only a remembered phone has a key */
+			/* It has a key, so it is remembered: `disconnected` sees to it
+			 * that keys from unfinished pairings are forgotten.
+			 */
+			link.trusted = true;
 		} else {
 			/* A pairing that failed, or an already remembered phone,
 			 * which must not take the new one's place.
@@ -402,6 +410,21 @@ static void try_again(struct k_work *work)
 
 static K_WORK_DELAYABLE_DEFINE(retry_work, try_again);
 
+static void forget_unwanted_phone(void)
+{
+	bt_addr_le_t addr;
+	bool waits;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	waits = unwanted_waits;
+	unwanted_waits = false;
+	bt_addr_le_copy(&addr, &unwanted_phone);
+	k_mutex_unlock(&phone_lock);
+	if (waits) {
+		bt_unpair(BT_ID_DEFAULT, &addr);
+	}
+}
+
 /* How often the lamp uses its radio. Rarely while it is off, to save battery:
  * the phone then needs a second or two to reach it.
  */
@@ -422,6 +445,7 @@ static void update_radio(bool slow, bool speed_changed)
 		bt_conn_unref(conn);
 		return;
 	}
+	forget_unwanted_phone(); /* no phone can connect until the next lines */
 	bt_le_adv_stop();
 	if (bt_le_adv_start(adv, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd)) != 0) {
 		k_work_reschedule(&retry_work, K_MSEC(RETRY_MS));
@@ -514,6 +538,13 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
 	k_mutex_lock(&phone_lock, K_FOREVER);
 	if (phone) {
+		/* Zephyr can keep the key of a pairing that was never finished,
+		 * without telling us.
+		 */
+		if (link.pairing != NOT_TRIED && !link.trusted) {
+			bt_addr_le_copy(&unwanted_phone, bt_conn_get_dst(conn));
+			unwanted_waits = true;
+		}
 		bt_conn_unref(phone);
 		phone = NULL;
 	}
@@ -622,21 +653,6 @@ int radio_forget_phones(void)
 	return err;
 }
 
-static void forget_late_phone(void)
-{
-	bt_addr_le_t addr;
-	bool waits;
-
-	k_mutex_lock(&phone_lock, K_FOREVER);
-	waits = late_waits;
-	late_waits = false;
-	bt_addr_le_copy(&addr, &late_phone);
-	k_mutex_unlock(&phone_lock);
-	if (waits) {
-		bt_unpair(BT_ID_DEFAULT, &addr);
-	}
-}
-
 void radio_set_mode(enum mode mode)
 {
 	uint8_t value = mode == MODE_LEARN ? MODE_OFF : mode; /* a phone doesn't see learning */
@@ -660,7 +676,7 @@ void radio_set_mode(enum mode mode)
 	if ((mode == MODE_LEARN) != learning) {
 		set_access(mode == MODE_LEARN, mode == MODE_LEARN);
 	}
-	forget_late_phone();
+	forget_unwanted_phone();
 
 	if (atomic_clear(&link_changed) || speed_changed) {
 		radio_slow = slow;
