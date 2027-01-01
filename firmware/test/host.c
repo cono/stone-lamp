@@ -1,15 +1,23 @@
-/* Runs the lamp's logic on this computer, so test.js can compare it with the playground.
- * Reads one program per line, in hex, from stdin.
+/* Runs the lamp's logic on this computer, so test.js can check it.
+ * Reads one input per line, in hex, from stdin: a program unless noted.
  *   host check     answers "ok" or "bad" for each program
  *   host steps N   prints up to N steps of each program, then "end"
  *   host play EVERY_MS COUNT START_MS
  *                  asks the player COUNT times, prints "r g b next_ms", "end" in front once ended
+ *   host effect EVERY_MS COUNT START_MS
+ *                  the same for a light signal, the input is its number
+ *   host mode      the input is a mode and an event, prints the new mode and the action
+ *   host button HOLD_MS
+ *                  holds the button that long (empty input), prints each press and its time
  */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "button.h"
+#include "effects.h"
+#include "modes.h"
 #include "player.h"
 #include "program.h"
 
@@ -49,6 +57,13 @@ static void do_steps(const uint8_t *bytes, size_t len, const long *args)
 	puts("end");
 }
 
+/* One answer of the player or of a light signal. */
+static void print_color(bool running, const float color[3], uint32_t next_ms)
+{
+	printf("%s%.6f %.6f %.6f %" PRIu32 "\n", running ? "" : "end ", color[0], color[1], color[2],
+	       next_ms);
+}
+
 static void do_play(const uint8_t *bytes, size_t len, const long *args)
 {
 	long every_ms = args[0], count = args[1], start_ms = args[2];
@@ -66,8 +81,63 @@ static void do_play(const uint8_t *bytes, size_t len, const long *args)
 		uint32_t next_ms = 0;
 		bool playing = player_color(&player, start_ms + i * every_ms, color, &next_ms);
 
-		printf("%s%.6f %.6f %.6f %" PRIu32 "\n", playing ? "" : "end ", color[0], color[1],
-		       color[2], next_ms);
+		print_color(playing, color, next_ms);
+	}
+}
+
+static void do_effect(const uint8_t *bytes, size_t len, const long *args)
+{
+	long every_ms = args[0], count = args[1], start_ms = args[2];
+
+	if (len != 1) {
+		exit(1);
+	}
+	for (long i = 0; i < count; i++) {
+		float color[3] = {-1.0f, -1.0f, -1.0f};
+		uint32_t next_ms = 0;
+		bool running = effect_color(bytes[0], start_ms + i * every_ms, color, &next_ms);
+
+		print_color(running, color, next_ms);
+	}
+}
+
+static void do_mode(const uint8_t *bytes, size_t len, const long *args)
+{
+	(void)args;
+	if (len != 2) {
+		exit(1);
+	}
+
+	struct change change = mode_next(bytes[0], bytes[1]);
+
+	printf("%d %d\n", change.mode, change.action);
+}
+
+/* One press from time 0, calling button_update when it asks and when the level changes. */
+static void do_button(const uint8_t *bytes, size_t len, const long *args)
+{
+	long hold_ms = args[0];
+	struct button button = {0};
+	int64_t now = 0;
+	bool down = true;
+
+	(void)bytes;
+	(void)len;
+	for (;;) {
+		int32_t next_ms;
+		enum button_event event = button_update(&button, down, now, &next_ms);
+
+		if (event != BUTTON_NONE) {
+			printf("%s %" PRId64 "\n", event == BUTTON_LONG ? "long" : "short", now);
+		}
+		if (down && (next_ms < 0 || now + next_ms >= hold_ms)) {
+			now = hold_ms;
+			down = false;
+		} else if (next_ms < 0) {
+			break;
+		} else {
+			now += next_ms;
+		}
 	}
 }
 
@@ -101,6 +171,9 @@ int main(int argc, char **argv)
 		{"check", do_check},
 		{"steps", do_steps},
 		{"play", do_play},
+		{"effect", do_effect},
+		{"mode", do_mode},
+		{"button", do_button},
 	};
 	char line[4096];
 	long args[3] = {0}; /* the numbers after the mode */
@@ -122,6 +195,7 @@ int main(int argc, char **argv)
 		}
 		return 0;
 	}
-	fprintf(stderr, "usage: host check | host steps N | host play EVERY_MS COUNT START_MS\n");
+	fprintf(stderr, "usage: host check | host steps N | host play EVERY_MS COUNT START_MS"
+			" | host effect EVERY_MS COUNT START_MS | host mode | host button HOLD_MS\n");
 	return 2;
 }

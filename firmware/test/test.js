@@ -1,4 +1,6 @@
-/* The lamp's C code against the playground, which is the reference. Run with `make test`. */
+/* The lamp's C code: programs against the playground, which is the reference, and the button,
+ * modes and light signals against their tables. Run with `make test`.
+ */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
@@ -246,4 +248,100 @@ test('a program still plays after a month', () => {
     }
     assert.ok(new Set(lines.map((l) => l.slice(0, l.lastIndexOf(' ')))).size > 10, `${names[p]} stands still`);
   });
+});
+
+// In the order of the enums in modes.h and effects.h. The first three modes are the State byte.
+const MODES = ['OFF', 'PROGRAM', 'WITCH', 'LEARN'];
+const EVENTS = ['SHORT', 'LONG', 'PAIRED', 'LEARN_TIMEOUT', 'PROGRAM_ENDED', 'NEW_PROGRAM'];
+const ACTIONS = ['NONE', 'FORGET_PHONES', 'SHOW_PAIRED'];
+const EFFECTS = ['WITCH', 'LEARN', 'FORGOTTEN', 'PAIRED'];
+
+test('the button, the phone and the lamp change the mode by the table', () => {
+  const table = { // one column for each of EVENTS, "mode+action"
+    OFF: ['PROGRAM', 'LEARN', 'OFF', 'OFF', 'OFF', 'PROGRAM'],
+    PROGRAM: ['OFF', 'WITCH', 'PROGRAM', 'PROGRAM', 'OFF', 'PROGRAM'],
+    WITCH: ['OFF', 'PROGRAM', 'WITCH', 'WITCH', 'WITCH', 'PROGRAM'],
+    LEARN: ['OFF', 'LEARN+FORGET_PHONES', 'OFF+SHOW_PAIRED', 'OFF', 'LEARN', 'LEARN'],
+  };
+  const pairs = MODES.flatMap((mode, m) => EVENTS.map((event, e) => [m, e]));
+  const lines = host(['mode'], pairs);
+  assert.equal(lines.length, pairs.length);
+  pairs.forEach(([m, e], i) => {
+    const [mode, action = 'NONE'] = table[MODES[m]][e].split('+');
+    assert.equal(lines[i], `${MODES.indexOf(mode)} ${ACTIONS.indexOf(action)}`, `${MODES[m]}, ${EVENTS[e]}`);
+  });
+});
+
+test('a 5 s press is one long press and no short one', () => {
+  assert.deepEqual(host(['button', '5000'], [[]]), ['long 800']);
+});
+
+/* Asks for a light signal `count` times, `every` ms apart. */
+function signal(name, every, count, start = 0) {
+  const lines = host(['effect', String(every), String(count), String(start)], [[EFFECTS.indexOf(name)]]);
+  assert.equal(lines.length, count);
+  return lines.map((line) => {
+    if (line === ENDED) return null;
+    const [r, g, b, next] = line.split(' ').map(Number);
+    return { color: [r, g, b], next };
+  });
+}
+
+function near(got, want, where) {
+  got.forEach((x, c) => assert.ok(Math.abs(x - want[c]) <= 0.0001, `${where}: ${got} instead of ${want}`));
+}
+
+const LONG_RUN = 5184000000; // 60 days, more than 32 bits hold, and a whole number of 4 s
+
+test('witch mode is the rainbow, one turn in 4 s', () => {
+  signal('WITCH', 1000, 5).forEach((s, i) => // red, then a quarter turn at a time
+    near(s.color, [[1, 0, 0], [0.5, 1, 0], [0, 1, 1], [0.5, 0, 1], [1, 0, 0]][i], `at ${i} s`));
+  // Red, yellow, green, cyan, blue, purple: in each sixth of a turn one channel goes up or down.
+  signal('WITCH', 1, 4000).forEach((s, ms) => {
+    const at = ms * 6 / 4000, up = at % 1, down = 1 - up;
+    near(s.color, [[1, up, 0], [down, 1, 0], [0, 1, up], [0, down, 1], [up, 0, 1], [1, 0, down]][Math.floor(at)],
+      `at ${ms} ms`);
+    assert.ok(s.next >= 1 && s.next <= 20);
+  });
+});
+
+test('learning mode breathes blue and never ends', () => {
+  const breath = signal('LEARN', 20, 401); // two breaths
+  breath.forEach((s, i) => {
+    assert.deepEqual(s.color.slice(0, 2), [0, 0]);
+    assert.ok(s.color[2] >= 0.0499 && s.color[2] <= 0.3501, `${s.color[2]} at ${i * 20} ms`);
+    assert.ok(s.next >= 1 && s.next <= 20);
+  });
+  [[0, 0.05], [1000, 0.2], [2000, 0.35], [3000, 0.2], [4000, 0.05], [6000, 0.35]].forEach(([ms, blue]) =>
+    near(breath[ms / 20].color, [0, 0, blue], `at ${ms} ms`));
+});
+
+test('witch mode and learning mode are as smooth after two months', () => {
+  for (const name of ['WITCH', 'LEARN']) {
+    assert.deepEqual(signal(name, 7, 600, LONG_RUN + 1001), signal(name, 7, 600, 1001), name);
+  }
+});
+
+test('forgotten phones are two red blinks', () => {
+  signal('FORGOTTEN', 1, 1000).forEach((s, ms) => {
+    if (ms >= 800) return assert.equal(s, null, `at ${ms} ms`);
+    near(s.color, [Math.floor(ms / 200) % 2 ? 0 : 0.6, 0, 0], `at ${ms} ms`);
+    assert.equal(s.next, 200 - ms % 200, `at ${ms} ms`); // the next change
+  });
+});
+
+test('a new phone is two green swells', () => {
+  const swells = signal('PAIRED', 1, 1300);
+  swells.forEach((s, ms) => {
+    if (ms >= 1200) return assert.equal(s, null, `at ${ms} ms`);
+    assert.deepEqual([s.color[0], s.color[2]], [0, 0]);
+    assert.ok(s.color[1] >= 0 && s.color[1] <= 0.4001, `${s.color[1]} at ${ms} ms`);
+    assert.ok(s.next >= 1 && s.next <= 20);
+  });
+  [[0, 0], [150, 0.2], [300, 0.4], [450, 0.2], [600, 0], [900, 0.4], [1199, 0]].forEach(([ms, green]) =>
+    near(swells[ms].color, [0, green, 0], `at ${ms} ms`));
+});
+
+test('a one-time signal stays ended', () => {
+  for (const name of ['FORGOTTEN', 'PAIRED']) assert.deepEqual(signal(name, 1000, 3, LONG_RUN), [null, null, null]);
 });
