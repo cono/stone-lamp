@@ -87,6 +87,16 @@ test('steps fade, hold and stop after the last repeat', () => {
   assert.equal(p.colorAt(8), null);                  // each round lasts 4 s
 });
 
+test('a step lasts at least 0.02 s, also in simple programs', () => {
+  const p = new Player(Uint8Array.of(1,0,0, 255,0,0, 0,0,0, 0,0,0));
+  assert.deepEqual(p.colorAt(1), [1, 0, 0]);
+});
+
+test('times are whole milliseconds', () => {
+  const step = new Machine(compileFormula('rgb(0,0,0); fade(0.0104); hold(0.0206)')).step(0);
+  assert.deepEqual([step.fade, step.hold], [0.01, 0.021]);
+});
+
 test('variables survive from one step to the next', () => {
   const p = new Player(compileFormula('n = n + 1; rgb(n/4, 0, 0); hold(1)'));
   assert.deepEqual([0, 1, 2].map((t) => p.colorAt(t)[0]), [0.25, 0.5, 0.75]);

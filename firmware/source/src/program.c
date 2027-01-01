@@ -1,244 +1,276 @@
+/* Follows check(), Machine and StepList in playground/lamp.js. Plain C, no Zephyr. */
 #include "program.h"
 
+#include <math.h>
 #include <string.h>
-#include <strings.h>
 
-#define FADE_TICK_MS 20
-#define DEFAULT_FADE_MS 1000
-#define MAX_TIME_MS 3600000 /* one hour */
+#define KIND_STEPS   1
+#define KIND_FORMULA 2
+#define STEPS_HEADER 3 /* kind, repeats */
+#define STEP_BYTES   9 /* red, green, blue, fade ms, hold ms */
+#define MAX_SECONDS  3600.0f
 
-static const struct {
-	const char *name;
-	struct rgb color;
-} names[] = {
-	{"red", {255, 0, 0}},      {"orange", {255, 110, 0}}, {"yellow", {255, 190, 0}},
-	{"green", {0, 255, 0}},    {"cyan", {0, 255, 255}},   {"blue", {0, 0, 255}},
-	{"purple", {160, 0, 255}}, {"pink", {255, 60, 140}},  {"white", {255, 255, 255}},
-	{"black", {0, 0, 0}},
+enum opcode {
+	OP_U8 = 0x01, OP_F32, OP_LOAD, OP_STORE, OP_TIME,
+	OP_ADD = 0x10, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_POW, OP_NEG,
+	OP_LT = 0x20, OP_LE, OP_GT, OP_GE, OP_EQ, OP_NE, OP_AND, OP_OR, OP_NOT, OP_IF,
+	OP_SIN = 0x30, OP_COS, OP_EXP, OP_SQRT, OP_ABS, OP_FLOOR, OP_MIN, OP_MAX, OP_RANDOM,
+	OP_HSV = 0x40, OP_RGB, OP_FADE, OP_HOLD,
 };
 
-size_t program_size(const struct program *p)
+/* Values taken from the stack, values put back, bytes that follow the opcode. */
+static const struct op {
+	bool known;
+	uint8_t pops, pushes, extra;
+} ops[] = {
+	[OP_U8] = {true, 0, 1, 1},     [OP_F32] = {true, 0, 1, 4},
+	[OP_LOAD] = {true, 0, 1, 1},   [OP_STORE] = {true, 1, 0, 1},
+	[OP_TIME] = {true, 0, 1},      [OP_ADD] = {true, 2, 1},
+	[OP_SUB] = {true, 2, 1},       [OP_MUL] = {true, 2, 1},
+	[OP_DIV] = {true, 2, 1},       [OP_MOD] = {true, 2, 1},
+	[OP_POW] = {true, 2, 1},       [OP_NEG] = {true, 1, 1},
+	[OP_LT] = {true, 2, 1},        [OP_LE] = {true, 2, 1},
+	[OP_GT] = {true, 2, 1},        [OP_GE] = {true, 2, 1},
+	[OP_EQ] = {true, 2, 1},        [OP_NE] = {true, 2, 1},
+	[OP_AND] = {true, 2, 1},       [OP_OR] = {true, 2, 1},
+	[OP_NOT] = {true, 1, 1},       [OP_IF] = {true, 3, 1},
+	[OP_SIN] = {true, 1, 1},       [OP_COS] = {true, 1, 1},
+	[OP_EXP] = {true, 1, 1},       [OP_SQRT] = {true, 1, 1},
+	[OP_ABS] = {true, 1, 1},       [OP_FLOOR] = {true, 1, 1},
+	[OP_MIN] = {true, 2, 1},       [OP_MAX] = {true, 2, 1},
+	[OP_RANDOM] = {true, 2, 1},    [OP_HSV] = {true, 3, 0},
+	[OP_RGB] = {true, 3, 0},       [OP_FADE] = {true, 1, 0},
+	[OP_HOLD] = {true, 1, 0},
+};
+
+static bool check_steps(size_t len)
 {
-	return offsetof(struct program, steps) + p->count * sizeof(struct step);
+	size_t size = len - STEPS_HEADER;
+
+	return len >= STEPS_HEADER + STEP_BYTES && size % STEP_BYTES == 0 &&
+	       size / STEP_BYTES <= PROGRAM_MAX_STEPS;
 }
 
-static uint64_t cycle_ms(const struct program *p)
+/* There are no jumps, so one pass proves that the stack never overflows or runs
+ * empty, and run_formula needs no checks.
+ */
+static bool check_formula(const uint8_t *bytes, size_t len)
 {
-	uint64_t total = 0;
+	int depth = 0;
+	bool has_color = false;
 
-	for (int i = 0; i < p->count; i++) {
-		total += p->steps[i].hold_ms + p->steps[i].fade_ms;
+	for (size_t i = 1; i < len;) {
+		uint8_t code = bytes[i];
+
+		if (code >= sizeof(ops) / sizeof(ops[0]) || !ops[code].known) {
+			return false;
+		}
+
+		const struct op *op = &ops[code];
+
+		if (i + op->extra >= len) {
+			return false; /* cut off */
+		}
+		if ((code == OP_LOAD || code == OP_STORE) && bytes[i + 1] >= PROGRAM_MAX_VARS) {
+			return false;
+		}
+		if (depth < op->pops) {
+			return false;
+		}
+		depth += op->pushes - op->pops;
+		if (depth > PROGRAM_MAX_STACK) {
+			return false;
+		}
+		has_color = has_color || code == OP_HSV || code == OP_RGB;
+		i += 1 + op->extra;
 	}
-	return total;
+	return depth == 0 && has_color;
 }
 
-bool program_valid(const struct program *p, size_t len)
+bool program_check(const uint8_t *bytes, size_t len)
 {
-	return len >= offsetof(struct program, steps) && p->count >= 1 &&
-	       p->count <= PROGRAM_MAX_STEPS && len == program_size(p) && cycle_ms(p) > 0;
-}
-
-/* Copies the next word in lower case. "," and "->" and ";" count as the word ",". */
-static bool next_word(const char **text, char *word, size_t size)
-{
-	const char *s = *text;
-	size_t n = 0;
-
-	while (*s == ' ' || *s == '\t') {
-		s++;
-	}
-	if (*s == '\0') {
-		*text = s;
+	if (len == 0 || len > PROGRAM_MAX_BYTES) {
 		return false;
 	}
-	if (*s == ',' || *s == ';' || (s[0] == '-' && s[1] == '>')) {
-		*text = s + (*s == '-' ? 2 : 1);
-		strcpy(word, ",");
-		return true;
+	if (bytes[0] == KIND_STEPS) {
+		return check_steps(len);
 	}
-	while (*s != '\0' && strchr(" \t,;", *s) == NULL && !(s[0] == '-' && s[1] == '>')) {
-		if (n < size - 1) {
-			word[n++] = (*s >= 'A' && *s <= 'Z') ? *s + 32 : *s;
+	return bytes[0] == KIND_FORMULA && check_formula(bytes, len);
+}
+
+void program_start(struct program_run *r, const uint8_t *bytes, size_t len, random_fn random)
+{
+	*r = (struct program_run){.bytes = bytes, .len = len, .random = random};
+}
+
+/* Not a number gives `low`. */
+static float clampf(float x, float low, float high)
+{
+	return x > low ? (x < high ? x : high) : low;
+}
+
+/* Never negative for a positive divisor. */
+static float floor_mod(float a, float b)
+{
+	if (b == 0.0f) {
+		return 0.0f;
+	}
+	if (isinf(b)) {
+		return NAN; /* as in the playground */
+	}
+
+	float rest = fmodf(a, b);
+
+	return rest != 0.0f && (rest < 0.0f) != (b < 0.0f) ? rest + b : rest;
+}
+
+/* C's fminf, fmaxf and powf can answer with a number where JavaScript does not. */
+static float min_of(float a, float b)
+{
+	return isnan(a) || isnan(b) ? NAN : fminf(a, b);
+}
+
+static float max_of(float a, float b)
+{
+	return isnan(a) || isnan(b) ? NAN : fmaxf(a, b);
+}
+
+static float power(float a, float b)
+{
+	if (isnan(b) || (isinf(b) && fabsf(a) == 1.0f)) {
+		return NAN;
+	}
+	return powf(a, b);
+}
+
+static void hsv(float h, float s, float v, float color[3])
+{
+	static const float offset[3] = {5.0f, 3.0f, 1.0f}; /* red, green, blue */
+
+	h = floor_mod(isfinite(h) ? h : 0.0f, 360.0f) / 60.0f;
+	s = clampf(s, 0.0f, 1.0f);
+	v = clampf(v, 0.0f, 1.0f);
+	for (int i = 0; i < 3; i++) {
+		float k = fmodf(offset[i] + h, 6.0f);
+
+		color[i] = v - v * s * clampf(fminf(k, 4.0f - k), 0.0f, 1.0f);
+	}
+}
+
+/* In double, so that the playground rounds to the very same millisecond. */
+static uint32_t to_ms(float seconds)
+{
+	return (uint32_t)round((double)seconds * 1000);
+}
+
+/* Every step ends up here, so that none is too short. */
+static void set_times(struct step *out, uint32_t fade_ms, uint32_t hold_ms)
+{
+	if (fade_ms + hold_ms < STEP_MIN_MS) {
+		hold_ms = STEP_MIN_MS - fade_ms;
+	}
+	out->fade_ms = fade_ms;
+	out->hold_ms = hold_ms;
+}
+
+/* Runs the formula once: that gives one step. */
+static void run_formula(struct program_run *r, float seconds, struct step *out)
+{
+	/* Two spare places, as a, b and c are read also when an operation takes fewer. */
+	float s[PROGRAM_MAX_STACK + 2] = {0};
+	float fade = 0.0f, hold = 0.0f;
+	int n = 0; /* values on the stack */
+
+	*out = (struct step){0};
+	for (size_t i = 1; i < r->len;) {
+		uint8_t code = r->bytes[i++];
+		const uint8_t *extra = &r->bytes[i];
+		const struct op *op = &ops[code];
+
+		n -= op->pops;
+
+		float a = s[n], b = s[n + 1], c = s[n + 2];
+		float result = 0.0f;
+
+		switch ((enum opcode)code) {
+		case OP_U8: result = extra[0]; break;
+		case OP_F32: memcpy(&result, extra, sizeof(result)); break; /* little-endian */
+		case OP_LOAD: result = r->vars[extra[0]]; break;
+		case OP_STORE: r->vars[extra[0]] = isfinite(a) ? a : 0.0f; break;
+		case OP_TIME: result = seconds; break;
+		case OP_ADD: result = a + b; break;
+		case OP_SUB: result = a - b; break;
+		case OP_MUL: result = a * b; break;
+		case OP_DIV: result = b == 0.0f ? 0.0f : a / b; break;
+		case OP_MOD: result = floor_mod(a, b); break;
+		case OP_POW: result = power(a, b); break;
+		case OP_NEG: result = -a; break;
+		case OP_LT: result = a < b; break;
+		case OP_LE: result = a <= b; break;
+		case OP_GT: result = a > b; break;
+		case OP_GE: result = a >= b; break;
+		case OP_EQ: result = a == b; break;
+		case OP_NE: result = a != b; break;
+		case OP_AND: result = a != 0.0f && b != 0.0f; break;
+		case OP_OR: result = a != 0.0f || b != 0.0f; break;
+		case OP_NOT: result = a == 0.0f; break;
+		case OP_IF: result = a != 0.0f ? b : c; break;
+		case OP_SIN: result = sinf(a); break;
+		case OP_COS: result = cosf(a); break;
+		case OP_EXP: result = expf(a); break;
+		case OP_SQRT: result = sqrtf(a); break;
+		case OP_ABS: result = fabsf(a); break;
+		case OP_FLOOR: result = floorf(a); break;
+		case OP_MIN: result = min_of(a, b); break;
+		case OP_MAX: result = max_of(a, b); break;
+		case OP_RANDOM: result = a + (b - a) * r->random(); break;
+		case OP_HSV: hsv(a, b, c, out->color); break;
+		case OP_RGB:
+			out->color[0] = clampf(a, 0.0f, 1.0f);
+			out->color[1] = clampf(b, 0.0f, 1.0f);
+			out->color[2] = clampf(c, 0.0f, 1.0f);
+			break;
+		case OP_FADE: fade = clampf(a, 0.0f, MAX_SECONDS); break;
+		case OP_HOLD: hold = clampf(a, 0.0f, MAX_SECONDS); break;
 		}
-		s++;
+		if (op->pushes) {
+			s[n++] = result;
+		}
+		i += op->extra;
 	}
-	word[n] = '\0';
-	*text = s;
+	set_times(out, to_ms(fade), to_ms(hold));
+}
+
+static uint32_t read_ms(const uint8_t *b)
+{
+	return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16;
+}
+
+/* Reads the next row of a list of colour steps. */
+static bool next_row(struct program_run *r, struct step *out)
+{
+	uint32_t count = (r->len - STEPS_HEADER) / STEP_BYTES;
+	uint32_t repeats = r->bytes[1] | r->bytes[2] << 8; /* 0 = forever */
+
+	if (repeats != 0 && r->played >= count * repeats) {
+		return false;
+	}
+
+	const uint8_t *row = &r->bytes[STEPS_HEADER + STEP_BYTES * (r->played++ % count)];
+
+	for (int i = 0; i < 3; i++) {
+		out->color[i] = row[i] / 255.0f;
+	}
+	set_times(out, read_ms(row + 3), read_ms(row + 6));
 	return true;
 }
 
-/* "3", "0.5" or "3s", in seconds. */
-static bool parse_seconds(const char *s, uint32_t *ms)
+bool program_step(struct program_run *r, uint64_t t_ms, struct step *out)
 {
-	uint32_t whole = 0, part = 0, scale = 100;
-	bool digits = false;
-
-	for (; *s >= '0' && *s <= '9'; s++) {
-		whole = whole * 10 + (*s - '0');
-		digits = true;
-		if (whole > MAX_TIME_MS / 1000) {
-			return false;
-		}
+	if (r->bytes[0] == KIND_STEPS) {
+		return next_row(r, out);
 	}
-	if (*s == '.') {
-		for (s++; *s >= '0' && *s <= '9'; s++) {
-			part += (*s - '0') * scale;
-			scale /= 10;
-			digits = true;
-		}
-	}
-	if (*s == 's') {
-		s++;
-	}
-	*ms = whole * 1000 + part;
-	return digits && *s == '\0' && *ms <= MAX_TIME_MS;
-}
-
-static bool parse_color(const char *s, struct rgb *c)
-{
-	if (s[0] == '#' && strlen(s) == 7) {
-		uint32_t v = 0;
-
-		for (s++; *s != '\0'; s++) {
-			int d = (*s >= '0' && *s <= '9')   ? *s - '0'
-				: (*s >= 'a' && *s <= 'f') ? *s - 'a' + 10
-							   : -1;
-			if (d < 0) {
-				return false;
-			}
-			v = v * 16 + d;
-		}
-		*c = (struct rgb){v >> 16, v >> 8, v};
-		return true;
-	}
-	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-		if (strcasecmp(s, names[i].name) == 0) {
-			*c = names[i].color;
-			return true;
-		}
-	}
-	return false;
-}
-
-/* "x10": how many times to play the whole program. */
-static bool parse_repeats(const char *s, uint16_t *out)
-{
-	uint32_t v = 0;
-
-	if (*s++ != 'x' || *s == '\0') {
-		return false;
-	}
-	for (; *s >= '0' && *s <= '9'; s++) {
-		v = v * 10 + (*s - '0');
-		if (v > UINT16_MAX) {
-			return false;
-		}
-	}
-	*out = v;
-	return *s == '\0' && v > 0;
-}
-
-const char *program_parse(const char *text, struct program *out)
-{
-	char word[16];
-	bool more = next_word(&text, word, sizeof(word));
-
-	memset(out, 0, sizeof(*out));
-	while (more) {
-		struct step *step = &out->steps[out->count];
-
-		if (strcmp(word, ",") == 0) {
-			more = next_word(&text, word, sizeof(word));
-			continue;
-		}
-		if (out->count > 0 && parse_repeats(word, &out->repeats)) {
-			if (next_word(&text, word, sizeof(word))) {
-				return "x10 must be the last word";
-			}
-			break;
-		}
-		if (out->count == PROGRAM_MAX_STEPS) {
-			return "Too many steps, 32 is the most";
-		}
-		if (!parse_color(word, &step->color)) {
-			return "I don't know that colour";
-		}
-		if (!next_word(&text, word, sizeof(word)) ||
-		    !parse_seconds(word, &step->hold_ms)) {
-			return "Write seconds after each colour, like: blue 3";
-		}
-		step->fade_ms = DEFAULT_FADE_MS;
-		out->count++;
-
-		more = next_word(&text, word, sizeof(word));
-		if (more && strcmp(word, "fade") == 0) {
-			if (!next_word(&text, word, sizeof(word)) ||
-			    !parse_seconds(word, &step->fade_ms)) {
-				return "Write seconds after fade, like: fade 2";
-			}
-			more = next_word(&text, word, sizeof(word));
-		}
-	}
-	if (out->count == 0) {
-		return "Write at least one colour, like: play blue 3";
-	}
-	if (cycle_ms(out) == 0) {
-		return "The program lasts 0 seconds";
-	}
-	return NULL;
-}
-
-static uint8_t mix(uint8_t from, uint8_t to, uint32_t t, uint32_t length)
-{
-	return from + ((int64_t)to - from) * t / length;
-}
-
-bool program_color(const struct program *p, uint64_t t_ms, struct rgb *out, uint32_t *next_ms)
-{
-	uint64_t total = cycle_ms(p);
-	uint64_t t = t_ms % total;
-
-	if (p->repeats != 0 && t_ms / total >= p->repeats) {
-		return false;
-	}
-	for (int i = 0; i < p->count; i++) {
-		const struct step *s = &p->steps[i];
-		struct rgb to = p->steps[(i + 1) % p->count].color;
-
-		if (t < s->hold_ms) {
-			*out = s->color;
-			*next_ms = s->hold_ms - t;
-			return true;
-		}
-		t -= s->hold_ms;
-		if (t < s->fade_ms) {
-			out->r = mix(s->color.r, to.r, t, s->fade_ms);
-			out->g = mix(s->color.g, to.g, t, s->fade_ms);
-			out->b = mix(s->color.b, to.b, t, s->fade_ms);
-			*next_ms = s->fade_ms - t < FADE_TICK_MS ? s->fade_ms - t : FADE_TICK_MS;
-			return true;
-		}
-		t -= s->fade_ms;
-	}
-	return false; /* not reached: t is below the total */
-}
-
-struct rgb rainbow(uint32_t position)
-{
-	uint8_t up = position % 256, down = 255 - up;
-
-	switch ((position / 256) % 6) {
-	case 0:
-		return (struct rgb){255, up, 0};
-	case 1:
-		return (struct rgb){down, 255, 0};
-	case 2:
-		return (struct rgb){0, 255, up};
-	case 3:
-		return (struct rgb){0, down, 255};
-	case 4:
-		return (struct rgb){up, 0, 255};
-	default:
-		return (struct rgb){255, 0, down};
-	}
+	/* Divided in double, so that a long run sees the same time as the playground. */
+	run_formula(r, (float)((double)t_ms / 1000), out);
+	return true;
 }

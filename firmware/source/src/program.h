@@ -1,44 +1,39 @@
-/* A colour program: a list of steps, how to read it from text and how to play it. */
+/* A lamp program in bytes: checking it once, then running it step by step.
+ * The byte format is in playground/README.md, and playground/lamp.js is the reference.
+ */
 #pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#define PROGRAM_MAX_BYTES 512
+#define PROGRAM_MAX_VARS  4
+#define PROGRAM_MAX_STACK 16
 #define PROGRAM_MAX_STEPS 32
+#define STEP_MIN_MS       20
 
-struct rgb {
-	uint8_t r, g, b;
-};
-
+/* Fade from the colour before to this one, then stay on it. */
 struct step {
-	struct rgb color;
-	uint8_t reserved;
-	uint32_t hold_ms; /* stay on this colour */
-	uint32_t fade_ms; /* then change gradually to the next one */
+	float color[3]; /* red, green, blue, 0 to 1 */
+	uint32_t fade_ms, hold_ms;
 };
 
-struct program {
-	uint16_t count;
-	uint16_t repeats; /* 0 = forever */
-	struct step steps[PROGRAM_MAX_STEPS];
+typedef float (*random_fn)(void); /* 0 to 1 */
+
+struct program_run {
+	const uint8_t *bytes;
+	size_t len;
+	random_fn random;
+	float vars[PROGRAM_MAX_VARS];
+	uint32_t played; /* steps taken, for the list of colour steps */
 };
 
-/* Bytes in use, so a short program takes little room in flash. */
-size_t program_size(const struct program *p);
+/* True if the bytes are a program that can be run. Safe to call with any bytes. */
+bool program_check(const uint8_t *bytes, size_t len);
 
-/* True if the first `len` bytes hold a complete program that can be played. */
-bool program_valid(const struct program *p, size_t len);
+/* Only for bytes that program_check accepted. They must stay while the program runs. */
+void program_start(struct program_run *r, const uint8_t *bytes, size_t len, random_fn random);
 
-/* Reads for example "blue 3, red 2 fade 1, #ff8000 5 x10".
- * Returns NULL when it is fine, otherwise a message for the person.
- */
-const char *program_parse(const char *text, struct program *out);
-
-/* The colour at `t_ms` after the start. `*next_ms` is how long the caller may
- * sleep before it has to ask again. Returns false when the program has ended.
- */
-bool program_color(const struct program *p, uint64_t t_ms, struct rgb *out, uint32_t *next_ms);
-
-/* The colour wheel, 0 to 1535. */
-struct rgb rainbow(uint32_t position);
+/* The next step, `t_ms` after the start. Returns false when the program has ended. */
+bool program_step(struct program_run *r, uint64_t t_ms, struct step *out);

@@ -7,6 +7,7 @@ TARGET := xiao_ble
 LABEL  := XIAO-SENSE
 APP    := source
 BUILD  := build-xiao
+HOST   := build-host
 WAIT   ?= 30
 SHELL_CMD := $(shell echo $$SHELL)
 
@@ -17,7 +18,7 @@ WEST  := $(NCS) west
 # west can't continue after a failed configuration, so start clean then
 FRESH := $(if $(wildcard $(BUILD)/build.ninja),,-p always)
 
-.PHONY: build check-heat mount flash shell clean
+.PHONY: build check-heat test mount flash shell clean
 .NOTPARALLEL:
 
 ##@ Development
@@ -36,12 +37,19 @@ check-heat:
 		echo "Check reg0 and reg1 in $(APP)/boards/xiao_ble.overlay."; exit 1; }
 	@echo "Heat fix is in: both DC-DC converters are off."
 
+# Plain C with no Zephyr, so this computer's compiler can build and check it.
+test: ## Test the lamp's logic on this computer
+	@mkdir -p $(HOST)
+	gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I$(APP)/src \
+		-o $(HOST)/host test/host.c $(APP)/src/program.c -lm
+	node --test test/test.js
+
 shell: ## Open your shell with the toolchain ready, for manual west commands
 	@echo "Toolchain $(NCS_VERSION) shell. Type exit to leave."
 	@env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL $(NCS) env $(SHELL_CMD) || true
 
-clean: ## Delete the build folder
-	rm -rf $(BUILD)
+clean: ## Delete the build folders
+	rm -rf $(BUILD) $(HOST)
 
 ##@ Board
 mount: ## Wait for the bootloader drive and mount it
