@@ -29,12 +29,12 @@ function randomNumbers() {
 }
 
 /* What the playground does with a program: the same steps the lamp should take. */
-function reference(bytes) {
+function reference(bytes, count) {
   const source = bytes[0] === 1 ? new Player(bytes).source : new Machine(bytes, randomNumbers());
   if (bytes[0] === 1) source.played = 0; // the Player has already taken a step
   const steps = [];
   let ms = 0;
-  while (steps.length < STEPS) {
+  while (steps.length < count) {
     const step = source.step(ms / 1000);
     if (!step) break;
     const fade = Math.round(step.fade * 1000), hold = Math.round(step.hold * 1000);
@@ -44,11 +44,11 @@ function reference(bytes) {
   return steps;
 }
 
-function compare(programs) { // [name, bytes]
-  const lines = host(['steps', String(STEPS)], programs.map(([, bytes]) => bytes));
+function compare(programs, count = STEPS) { // programs are [name, bytes]
+  const lines = host(['steps', String(count)], programs.map(([, bytes]) => bytes));
   let at = 0;
   for (const [name, bytes] of programs) {
-    reference(bytes).forEach((want, i) => {
+    reference(bytes, count).forEach((want, i) => {
       const line = lines[at++], [r, g, b, fade, hold] = line.split(' ').map(Number);
       const where = `${name}, step ${i}: lamp "${line}", playground ${JSON.stringify(want)}`;
       assert.deepEqual([fade, hold], [want.fade, want.hold], where);
@@ -57,6 +57,48 @@ function compare(programs) { // [name, bytes]
     assert.equal(lines[at++], 'end', name);
   }
   assert.equal(at, lines.length);
+}
+
+/* Random bytes, half of them opcodes so that some get far into the check. */
+function randomBytes() {
+  const random = randomNumbers(), pick = (n) => Math.floor(random() * n);
+  const codes = Object.values(OPS).map(([code]) => code);
+  return Array.from({ length: 2000 }, () => {
+    const kind = 1 + pick(2);
+    const length = kind === 1 && pick(2) ? 3 + 9 * pick(4) : 1 + pick(12);
+    return Uint8Array.from({ length }, (_, at) =>
+      (at === 0 ? kind : pick(2) ? codes[pick(codes.length)] : pick(256)));
+  });
+}
+
+/* Random bytes are almost never an accepted formula, so these are built to be one:
+ * any instruction that fits the stack, then a colour, then the stack is emptied.
+ */
+function randomFormulas() {
+  const random = randomNumbers(), pick = (n) => Math.floor(random() * n);
+  return Array.from({ length: 2000 }, () => {
+    const bytes = [2];
+    let depth = 0;
+    const emit = (name) => {
+      const [code, pops, pushes] = OPS[name];
+      bytes.push(code);
+      depth += pushes - pops;
+      if (name === 'U8') bytes.push(pick(256));
+      if (name === 'F32') bytes.push(pick(256), pick(256), pick(256), pick(256)); // also infinite and NaN
+      if (name === 'LOAD' || name === 'STORE') bytes.push(pick(4));
+    };
+    for (let i = pick(40); i >= 0; i--) {
+      const fits = Object.keys(OPS).filter((name) => {
+        const [, pops, pushes] = OPS[name];
+        return pops <= depth && depth + pushes - pops <= 16;
+      });
+      emit(fits[pick(fits.length)]);
+    }
+    while (depth < 3) emit('TIME');
+    emit(pick(2) ? 'HSV' : 'RGB');
+    while (depth) emit('STORE');
+    return Uint8Array.from(bytes);
+  });
 }
 
 test('every example takes the same steps', () => {
@@ -77,6 +119,25 @@ test('awkward maths gives the same answers', () => {
 
 test('huge numbers give the same remainder and the same hue', () => {
   compare(['rgb((exp(50) % 7)/7, 0, 0)', 'hsv(exp(50), 1, 1)'].map((text) => [text, compileFormula(text)]));
+});
+
+// Dividing by -0 through a negative power gives -infinity, so the sign of a zero shows.
+test('min and max order -0 before 0', () => {
+  compare(['min(0, -0)', 'min(-0, 0)', 'max(0, -0)', 'max(-0, 0)'].map((text) =>
+    [text, compileFormula(`rgb(${text}^(-1) < 0, ${text}^(-1) > 0, 0)`)]));
+});
+
+// Raw bytes can hold a "signaling" not-a-number, which C's powf treats differently.
+test('anything to the power of 0 is 1', () => {
+  const nan = [OPS.F32[0], 0x01, 0x00, 0x80, 0x7f], zero = [OPS.U8[0], 0];
+  compare([['signaling NaN ^ 0',
+    Uint8Array.of(2, ...nan, ...zero, OPS.POW[0], ...zero, ...zero, OPS.RGB[0])]]);
+});
+
+// The playground calculates in double and rounds to float once, and so must the lamp.
+test('random numbers are the same', () => {
+  compare(['x = random(0.1, 7.3); rgb(floor(x*1000000)%2, 0, 0)',
+    'x = random(0-exp(88.7), exp(88.7)); rgb(x>0, x<0, x==0)'].map((text) => [text, compileFormula(text)]));
 });
 
 test('operators and functions that no example uses', () => {
@@ -105,15 +166,7 @@ test('check refuses the same programs', () => {
   assert.equal(programs[13].length, 512);
   assert.equal(programs[14].length, 513);
 
-  // Random bytes, half of them opcodes so that some get far into the check.
-  const random = randomNumbers(), pick = (n) => Math.floor(random() * n);
-  const codes = Object.values(OPS).map(([code]) => code);
-  for (let i = 0; i < 2000; i++) {
-    const kind = 1 + pick(2);
-    const length = kind === 1 && pick(2) ? 3 + 9 * pick(4) : 1 + pick(12);
-    programs.push(Uint8Array.from({ length }, (_, at) =>
-      (at === 0 ? kind : pick(2) ? codes[pick(codes.length)] : pick(256))));
-  }
+  programs.push(...randomBytes());
 
   const want = programs.map((p) => (check(p) ? 'bad' : 'ok'));
   assert.ok(want.filter((x) => x === 'ok').length > 50);
@@ -122,8 +175,15 @@ test('check refuses the same programs', () => {
   programs.forEach((p, i) => assert.equal(got[i], want[i], `program ${i}: ${Buffer.from(p).toString('hex')}`));
 });
 
+test('random programs that are accepted take the same steps', () => {
+  const formulas = randomFormulas();
+  assert.ok(formulas.every((p) => !check(p)));
+  const programs = [...randomBytes().filter((p) => !check(p)), ...formulas];
+  compare(programs.map((p) => [Buffer.from(p).toString('hex'), p]), 8);
+});
+
 test('steps of no length still take time', () => {
   const zero = Uint8Array.of(1, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0);
-  const lines = host(['steps', String(STEPS)], [zero], 1000);
+  const lines = host(['steps', String(STEPS)], [zero], 5000); // room for a busy computer
   assert.deepEqual(lines, [...Array(STEPS).fill('1.000000 0.000000 0.000000 0 20'), 'end']);
 });

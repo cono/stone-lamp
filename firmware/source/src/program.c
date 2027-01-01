@@ -124,19 +124,36 @@ static float floor_mod(float a, float b)
 	return rest != 0.0f && (rest < 0.0f) != (b < 0.0f) ? rest + b : rest;
 }
 
-/* C's fminf, fmaxf and powf can answer with a number where JavaScript does not. */
+/* C's fminf, fmaxf and powf can answer with a number where JavaScript does not,
+ * and fminf and fmaxf may pick either of -0 and 0.
+ */
 static float min_of(float a, float b)
 {
-	return isnan(a) || isnan(b) ? NAN : fminf(a, b);
+	if (isnan(a) || isnan(b)) {
+		return NAN;
+	}
+	if (a == b) {
+		return signbit(a) ? a : b;
+	}
+	return a < b ? a : b;
 }
 
 static float max_of(float a, float b)
 {
-	return isnan(a) || isnan(b) ? NAN : fmaxf(a, b);
+	if (isnan(a) || isnan(b)) {
+		return NAN;
+	}
+	if (a == b) {
+		return signbit(a) ? b : a;
+	}
+	return a > b ? a : b;
 }
 
 static float power(float a, float b)
 {
+	if (b == 0.0f) {
+		return 1.0f; /* powf gives not a number for a signaling one */
+	}
 	if (isnan(b) || (isinf(b) && fabsf(a) == 1.0f)) {
 		return NAN;
 	}
@@ -223,7 +240,8 @@ static void run_formula(struct program_run *r, float seconds, struct step *out)
 		case OP_FLOOR: result = floorf(a); break;
 		case OP_MIN: result = min_of(a, b); break;
 		case OP_MAX: result = max_of(a, b); break;
-		case OP_RANDOM: result = a + (b - a) * r->random(); break;
+		/* In double and rounded once, as the playground does. */
+		case OP_RANDOM: result = (float)(a + ((double)b - a) * r->random()); break;
 		case OP_HSV: hsv(a, b, c, out->color); break;
 		case OP_RGB:
 			out->color[0] = clampf(a, 0.0f, 1.0f);
