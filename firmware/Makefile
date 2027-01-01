@@ -18,7 +18,7 @@ WEST  := $(NCS) west
 # west can't continue after a failed configuration, so start clean then
 FRESH := $(if $(wildcard $(BUILD)/build.ninja),,-p always)
 
-.PHONY: build check-heat test mount flash shell clean
+.PHONY: build check-heat test mount flash check-start shell clean
 .NOTPARALLEL:
 
 ##@ Development
@@ -65,7 +65,22 @@ mount: ## Wait for the bootloader drive and mount it
 
 flash: build mount ## Build, mount and copy the firmware to the XIAO
 	cp $(OUT)/zephyr.uf2 "$$(findmnt -nro TARGET -S "$$(readlink -f $(DRIVE))")/"
-	@echo "Flashed."
+	@sync 2>/dev/null || true
+	@$(MAKE) --no-print-directory check-start
+
+# cp can't tell whether the program arrived. After a whole copy the board starts
+# it and the drive goes away; after a broken one the drive comes back. Linux
+# reports write errors in both cases, so they say nothing.
+check-start:
+	@n=0; while [ -e $(DRIVE) ]; do \
+		n=$$((n+1)); [ $$n -le 20 ] || { echo "NOT flashed: the board did not restart. Try again."; exit 1; }; \
+		sleep 1; \
+	done
+	@n=0; while [ $$n -lt 5 ]; do \
+		[ ! -e $(DRIVE) ] || { echo "NOT flashed: the copy broke off. Check the cable, then try again."; exit 1; }; \
+		n=$$((n+1)); sleep 1; \
+	done
+	@echo "Copied, and the board has restarted. The LED should have shown red, green, blue."
 
 ##- WAIT=60   Seconds to wait for the drive, default 30
 
