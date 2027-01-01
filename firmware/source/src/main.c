@@ -49,9 +49,23 @@ static bool signal_on;
 static enum effect signal_effect;
 static int64_t signal_since;
 
+/* From 0 up to but not including 1. The chip's own random numbers are slow to
+ * make, so they only start this small generator (xorshift).
+ */
 static float next_random(void)
 {
-	return (sys_rand32_get() >> 8) / 16777216.0f; /* 24 bits fit a float exactly */
+	static uint32_t x;
+
+	if (x == 0) { /* not started yet; afterwards it never becomes 0 */
+		x = sys_rand32_get();
+		if (x == 0) {
+			x = 1; /* 0 would give only zeros */
+		}
+	}
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	return (x >> 8) / 16777216.0f; /* 24 bits fit a float exactly */
 }
 
 /* Also starts the mode from its beginning if the lamp is already in it. */
@@ -91,8 +105,10 @@ static void handle_event(enum event event)
 	switch (next.action) {
 	case ACTION_NONE:
 		break;
-	case ACTION_FORGET_PHONES: /* only the light: there are no remembered phones yet */
-		start_signal(EFFECT_FORGOTTEN);
+	case ACTION_FORGET_PHONES:
+		if (radio_forget_phones() == 0) {
+			start_signal(EFFECT_FORGOTTEN); /* learning starts again after it */
+		}
 		break;
 	case ACTION_SHOW_PAIRED:
 		start_signal(EFFECT_PAIRED);
@@ -114,6 +130,9 @@ static void handle_phone(void)
 	size_t len = radio_take_program(received, sizeof(received));
 	uint8_t state;
 
+	if (radio_take_paired()) {
+		handle_event(EVENT_PAIRED); /* first: the new phone may have written already */
+	}
 	if (len > 0) {
 		if (len != program_len || memcmp(received, program, len) != 0) {
 			memcpy(program, received, len);

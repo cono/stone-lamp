@@ -1,11 +1,14 @@
 #include "radio.h"
 
+#include <errno.h>
 #include <string.h>
 
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/kernel.h>
+#include <zephyr/settings/settings.h>
+#include <zephyr/sys/printk.h>
 
 #include "program.h"
 
@@ -21,7 +24,188 @@
 #define ERR_BAD_PROGRAM BT_GATT_ERR(0x80)
 #define ERR_BAD_STATE   BT_GATT_ERR(0x81)
 
+/* How long a phone may stay connected before the connection is encrypted.
+ * Longer while learning: a person has to agree on the phone.
+ */
+#define ENCRYPT_MS       (5 * 1000)
+#define ENCRYPT_LEARN_MS (30 * 1000)
+
+#define RETRY_MS 1000 /* when the lamp couldn't announce itself or disconnect */
+
 static const struct radio_callbacks *callbacks;
+
+/* ---------- Who may control the lamp ---------- */
+
+/* Shared by the Bluetooth and system threads and the main loop, under
+ * `phone_lock`. Never call Bluetooth functions that wait while holding it.
+ */
+static K_MUTEX_DEFINE(phone_lock);
+static struct bt_conn *phone;
+
+/* About this one connection. Starts empty for each phone. */
+static struct {
+	int64_t encrypt_by; /* uptime at which an unfinished connection is closed */
+	bool encrypted;
+	enum { NOT_PAIRING, PAIRING, PAIRED } pairing; /* a new pairing, not an old one */
+	bool closing; /* the lamp is ending it: nothing from this phone counts any more */
+} link;
+
+static bool learning; /* only the main loop changes it */
+static bool may_pair; /* ends with the first pairing, before `learning` does */
+static bool new_phone; /* paired, and the loop has not taken it yet */
+
+/* A pairing that finished too late. The loop makes the lamp forget it. */
+static bool late_waits;
+static bt_addr_le_t late_phone;
+
+static void limit_over(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(limit_work, limit_over);
+
+static bool is_closing(struct bt_conn *conn)
+{
+	bool closing;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	closing = conn != phone || link.closing;
+	k_mutex_unlock(&phone_lock);
+	return closing;
+}
+
+/* The caller holds a reference to `conn`, so its place can't be given to
+ * another phone meanwhile.
+ */
+static void close_link(struct bt_conn *conn)
+{
+	int err;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	if (conn == phone) {
+		link.closing = true;
+	}
+	k_mutex_unlock(&phone_lock);
+	err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+	if (err && err != -ENOTCONN) {
+		k_work_reschedule(&limit_work, K_MSEC(RETRY_MS));
+	}
+}
+
+/* Runs in the system thread when a connection's time may be over. It looks at
+ * the current connection's own limit, so a late call for an earlier phone
+ * can't close a later one.
+ */
+static void limit_over(struct k_work *work)
+{
+	struct bt_conn *conn = NULL;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	if (phone && (link.closing || ((!link.encrypted || link.pairing == PAIRING) &&
+				       k_uptime_get() >= link.encrypt_by))) {
+		conn = bt_conn_ref(phone);
+	}
+	k_mutex_unlock(&phone_lock);
+	if (conn) {
+		close_link(conn);
+		bt_conn_unref(conn);
+	}
+}
+
+/* Learning needs the only place, so it closes any connection. Otherwise only
+ * a connection that is not encrypted, or is still pairing, has to go.
+ */
+static void set_access(bool learn, bool pair)
+{
+	struct bt_conn *conn = NULL;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	learning = learn;
+	may_pair = pair;
+	if (learn) {
+		new_phone = false; /* an old note */
+	}
+	if (phone && (learn || !link.encrypted || link.pairing == PAIRING)) {
+		link.closing = true;
+		conn = bt_conn_ref(phone);
+	}
+	k_mutex_unlock(&phone_lock);
+	if (conn) {
+		close_link(conn);
+		bt_conn_unref(conn);
+	}
+}
+
+static enum bt_security_err pairing_accept(struct bt_conn *conn,
+					   const struct bt_conn_pairing_feat *const feat)
+{
+	bool accept;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	accept = may_pair && conn == phone && !link.closing;
+	if (accept) {
+		link.pairing = PAIRING;
+	}
+	k_mutex_unlock(&phone_lock);
+	return accept ? BT_SECURITY_ERR_SUCCESS : BT_SECURITY_ERR_PAIR_NOT_ALLOWED;
+}
+
+/* Zephyr calls this after `security_changed`, or before it if the phone had
+ * no more keys to send.
+ */
+static void pairing_complete(struct bt_conn *conn, bool bonded)
+{
+	bool welcome;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	welcome = bonded && may_pair && conn == phone && !link.closing;
+	if (welcome) {
+		may_pair = false; /* here, so that no second phone slips in */
+		link.pairing = PAIRED;
+		link.encrypted = true;
+		new_phone = true;
+	} else if (bonded) {
+		bt_addr_le_copy(&late_phone, bt_conn_get_dst(conn));
+		late_waits = true;
+	}
+	k_mutex_unlock(&phone_lock);
+	if (!welcome) {
+		close_link(conn);
+	}
+	callbacks->wake();
+}
+
+static void pairing_failed(struct bt_conn *conn, enum bt_security_err reason)
+{
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	if (conn == phone && link.pairing == PAIRING) {
+		link.pairing = NOT_PAIRING; /* it may try again */
+	}
+	k_mutex_unlock(&phone_lock);
+}
+
+static void security_changed(struct bt_conn *conn, bt_security_t level, enum bt_security_err err)
+{
+	bool close = false;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	if (conn == phone && !err && level >= BT_SECURITY_L2) {
+		link.encrypted = true;
+		/* An already remembered phone must not take the new one's place. */
+		close = learning && link.pairing == NOT_PAIRING;
+	}
+	k_mutex_unlock(&phone_lock);
+	if (close) {
+		close_link(conn);
+	}
+}
+
+/* Nothing else here: with any other function, phones would show a code. */
+static const struct bt_conn_auth_cb auth_callbacks = {
+	.pairing_accept = pairing_accept,
+};
+
+static struct bt_conn_auth_info_cb auth_info_callbacks = {
+	.pairing_complete = pairing_complete,
+	.pairing_failed = pairing_failed,
+};
 
 /* ---------- What the phone wrote and reads ---------- */
 
@@ -48,8 +232,8 @@ static ssize_t write_state(struct bt_conn *conn, const struct bt_gatt_attr *attr
 {
 	const uint8_t *value = buf;
 
-	if (flags & BT_GATT_WRITE_FLAG_CMD) {
-		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed */
+	if ((flags & BT_GATT_WRITE_FLAG_CMD) || is_closing(conn)) {
+		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed, or too late */
 	}
 	if (offset != 0) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
@@ -80,8 +264,8 @@ static ssize_t read_program(struct bt_conn *conn, const struct bt_gatt_attr *att
 static ssize_t write_program(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			     const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
-	if (flags & BT_GATT_WRITE_FLAG_CMD) {
-		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed */
+	if ((flags & BT_GATT_WRITE_FLAG_CMD) || is_closing(conn)) {
+		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed, or too late */
 	}
 	if (offset != 0) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
@@ -108,16 +292,17 @@ static ssize_t read_info(struct bt_conn *conn, const struct bt_gatt_attr *attr, 
 	return bt_gatt_attr_read(conn, attr, buf, len, offset, info, sizeof(info));
 }
 
+/* Only Info is open to all. */
 BT_GATT_SERVICE_DEFINE(lamp_service,
 	BT_GATT_PRIMARY_SERVICE(BT_UUID_DECLARE_128(SERVICE_UUID)),
 	BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(STATE_UUID),
 			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE | BT_GATT_CHRC_NOTIFY,
-			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT,
 			       read_state, write_state, NULL),
-	BT_GATT_CCC(NULL, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+	BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT),
 	BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(PROGRAM_UUID),
 			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
-			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT,
 			       read_program, write_program, NULL),
 	BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(INFO_UUID),
 			       BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
@@ -167,8 +352,6 @@ void radio_set_program(const uint8_t *bytes, size_t len)
 
 /* ---------- The connection ---------- */
 
-static struct bt_conn *phone;
-static K_MUTEX_DEFINE(phone_lock);
 static atomic_t link_lost, link_changed;
 
 static const struct bt_data ad[] = {
@@ -190,32 +373,46 @@ static struct bt_conn *phone_ref(void)
 	return conn;
 }
 
+/* Runs in the system thread. The loop then looks at the radio again. */
+static void try_again(struct k_work *work)
+{
+	atomic_set(&link_changed, 1);
+	callbacks->wake();
+}
+
+static K_WORK_DELAYABLE_DEFINE(retry_work, try_again);
+
 /* How often the lamp uses its radio. Rarely while it is off, to save battery:
  * the phone then needs a second or two to reach it.
  */
-static void update_radio(bool slow)
+static void update_radio(bool slow, bool speed_changed)
 {
 	const struct bt_le_adv_param *adv =
 		slow ? BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, 0x0640, 0x0664, NULL)  /* 1 s */
 		     : BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, 0x00a0, 0x00f0, NULL); /* 0.1 s */
-	const struct bt_le_conn_param *link =
+	const struct bt_le_conn_param *interval =
 		slow ? BT_LE_CONN_PARAM(320, 400, 1, 600) /* 0.4 to 0.5 s */
 		     : BT_LE_CONN_PARAM(24, 40, 0, 400);  /* 30 to 50 ms */
 	struct bt_conn *conn = phone_ref();
 
 	if (conn) {
-		bt_conn_le_param_update(conn, link);
+		if (speed_changed) {
+			bt_conn_le_param_update(conn, interval);
+		}
 		bt_conn_unref(conn);
 		return;
 	}
 	bt_le_adv_stop();
-	bt_le_adv_start(adv, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+	if (bt_le_adv_start(adv, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd)) != 0) {
+		k_work_reschedule(&retry_work, K_MSEC(RETRY_MS));
+	}
 }
 
 /* ---------- Reporting State ---------- */
 
 /* Changes that the phone has not been told yet. */
-K_MSGQ_DEFINE(changes, sizeof(uint8_t), 8, 1);
+static char changes_buffer[8];
+static struct k_msgq changes;
 static atomic_t sending;
 
 /* Runs in a Bluetooth or system thread. */
@@ -252,7 +449,7 @@ static void report_changes(void)
 	}
 }
 
-/* ---------- Connection events, in the Bluetooth thread ---------- */
+/* ---------- Connection events, in a Bluetooth or system thread ---------- */
 
 /* A connection slot is free again. This also happens each time update_radio()
  * restarts the announcements, so act on it only after losing a phone.
@@ -267,13 +464,28 @@ static void recycled(void)
 
 static void connected(struct bt_conn *conn, uint8_t err)
 {
+	int32_t limit;
+	bool ask;
+
 	if (err) {
 		atomic_set(&link_lost, 1);
 		return; /* `recycled` follows and starts the announcements again */
 	}
 	k_mutex_lock(&phone_lock, K_FOREVER);
 	phone = bt_conn_ref(conn);
+	memset(&link, 0, sizeof(link));
+	limit = learning ? ENCRYPT_LEARN_MS : ENCRYPT_MS;
+	link.encrypt_by = k_uptime_get() + limit;
+	/* Ask a remembered phone to encrypt, so that it makes it in time. An
+	 * unknown phone would show its owner a question about pairing.
+	 */
+	ask = !learning && bt_le_bond_exists(BT_ID_DEFAULT, bt_conn_get_dst(conn));
 	k_mutex_unlock(&phone_lock);
+
+	k_work_reschedule(&limit_work, K_MSEC(limit));
+	if (ask) {
+		bt_conn_set_security(conn, BT_SECURITY_L2); /* if it fails, the limit stays */
+	}
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
@@ -284,6 +496,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		phone = NULL;
 	}
 	k_mutex_unlock(&phone_lock);
+	k_work_cancel_delayable(&limit_work);
 	k_msgq_purge(&changes); /* the next phone reads State itself */
 	atomic_clear(&sending);
 	atomic_set(&link_lost, 1);
@@ -293,10 +506,12 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 	.connected = connected,
 	.disconnected = disconnected,
 	.recycled = recycled,
+	.security_changed = security_changed,
 };
 
 /* ---------- For the main loop ---------- */
 
+static bool radio_ready;
 static bool radio_slow = true;
 
 int radio_init(const struct radio_callbacks *cb)
@@ -304,17 +519,107 @@ int radio_init(const struct radio_callbacks *cb)
 	int err;
 
 	callbacks = cb;
-	err = bt_enable(NULL);
+	k_msgq_init(&changes, changes_buffer, sizeof(uint8_t), sizeof(changes_buffer));
+	err = bt_conn_auth_cb_register(&auth_callbacks);
 	if (err == 0) {
-		update_radio(radio_slow);
+		err = bt_conn_auth_info_cb_register(&auth_info_callbacks);
 	}
+	if (err == 0) {
+		err = bt_enable(NULL);
+	}
+	if (err) {
+		return err;
+	}
+	/* The remembered phones and the lamp's own address. Without this step
+	 * Zephyr can't announce the lamp.
+	 */
+	err = settings_load_subtree("bt");
+	if (!bt_is_ready()) {
+		return err ? err : -EIO;
+	}
+	radio_ready = true;
+	update_radio(radio_slow, false);
+	return 0;
+}
+
+bool radio_take_paired(void)
+{
+	bool taken;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	taken = new_phone;
+	new_phone = false;
+	k_mutex_unlock(&phone_lock);
+	return taken;
+}
+
+#define PHONES_KEY "bt/keys" /* where Zephyr saves the phones */
+
+static int first_saved(const char *key, size_t len, settings_read_cb read, void *arg, void *param)
+{
+	if (key) {
+		snprintk(param, SETTINGS_FULL_NAME_LEN, PHONES_KEY "/%s", key);
+	}
+	return 1; /* one is enough */
+}
+
+/* bt_unpair doesn't tell when erasing from flash failed, and such a phone would
+ * be back after a power cut. So look, and erase what is left.
+ */
+static int erase_saved_phones(void)
+{
+	for (int i = 0; i <= CONFIG_BT_MAX_PAIRED; i++) {
+		char key[SETTINGS_FULL_NAME_LEN] = "";
+		int err;
+
+		settings_load_subtree_direct(PHONES_KEY, first_saved, key);
+		if (key[0] == '\0') {
+			return 0;
+		}
+		err = settings_delete(key);
+		if (err) {
+			return err;
+		}
+	}
+	return -EIO;
+}
+
+int radio_forget_phones(void)
+{
+	int err;
+
+	if (!radio_ready) {
+		return -EAGAIN;
+	}
+	set_access(true, false); /* no pairing while the phones are being erased */
+	err = bt_unpair(BT_ID_DEFAULT, BT_ADDR_LE_ANY);
+	if (err == 0) {
+		err = erase_saved_phones();
+	}
+	set_access(true, true); /* also closes a phone that came in meanwhile */
 	return err;
+}
+
+static void forget_late_phone(void)
+{
+	bt_addr_le_t addr;
+	bool waits;
+
+	k_mutex_lock(&phone_lock, K_FOREVER);
+	waits = late_waits;
+	late_waits = false;
+	bt_addr_le_copy(&addr, &late_phone);
+	k_mutex_unlock(&phone_lock);
+	if (waits) {
+		bt_unpair(BT_ID_DEFAULT, &addr);
+	}
 }
 
 void radio_set_mode(enum mode mode)
 {
 	uint8_t value = mode == MODE_LEARN ? MODE_OFF : mode; /* a phone doesn't see learning */
 	bool slow = mode == MODE_OFF;
+	bool speed_changed = slow != radio_slow;
 
 	if (value != atomic_get(&reported)) {
 		uint8_t oldest;
@@ -327,8 +632,16 @@ void radio_set_mode(enum mode mode)
 	}
 	report_changes();
 
-	if (atomic_clear(&link_changed) || slow != radio_slow) {
+	if (!radio_ready) {
+		return;
+	}
+	if ((mode == MODE_LEARN) != learning) {
+		set_access(mode == MODE_LEARN, mode == MODE_LEARN);
+	}
+	forget_late_phone();
+
+	if (atomic_clear(&link_changed) || speed_changed) {
 		radio_slow = slow;
-		update_radio(slow);
+		update_radio(slow, speed_changed);
 	}
 }

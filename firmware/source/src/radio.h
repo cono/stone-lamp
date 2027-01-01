@@ -22,7 +22,8 @@ int radio_init(const struct radio_callbacks *cb);
 
 /* Call it on every pass of the loop: it sets how often the radio is used,
  * reports a changed State to a watching phone, and announces the lamp again
- * after a phone has left. Does nothing if none of that is needed.
+ * after a phone has left. Phones can pair only in MODE_LEARN, until the first
+ * one has. Does nothing if none of that is needed.
  */
 void radio_set_mode(enum mode mode);
 
@@ -36,3 +37,11 @@ size_t radio_take_program(uint8_t *bytes, size_t size);
 
 /* What the phone reads until it writes a program itself. */
 void radio_set_program(const uint8_t *bytes, size_t len);
+
+/* True once after a new phone has paired. */
+bool radio_take_paired(void);
+
+/* Forgets all phones and disconnects. Slow: it erases them from flash too.
+ * 0 = done. Call it only in MODE_LEARN; phones can pair again afterwards.
+ */
+int radio_forget_phones(void);
