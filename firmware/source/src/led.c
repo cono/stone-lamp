@@ -18,20 +18,17 @@ int led_init(void)
 			return -ENODEV;
 		}
 	}
-	led_set((struct rgb){0, 0, 0});
+	led_set((const float[3]){0});
 	return 0;
 }
 
-void led_set(struct rgb color)
+void led_set(const float color[3])
 {
-	const uint8_t values[] = {color.r, color.g, color.b};
-
 	for (size_t i = 0; i < ARRAY_SIZE(channels); i++) {
 		/* The eye is more sensitive to small amounts of light. Squaring
 		 * the value makes a fade look even from start to end.
 		 */
-		uint32_t square = values[i] * values[i];
-		uint32_t pulse = (uint64_t)channels[i].period * square / (255 * 255);
+		uint32_t pulse = (float)channels[i].period * color[i] * color[i];
 
 		pwm_set_pulse_dt(&channels[i], pulse);
 	}
@@ -44,9 +41,14 @@ int led_init(void)
 	return 0;
 }
 
-void led_set(struct rgb color)
+void led_set(const float color[3])
 {
-	printk("LED %u %u %u\n", color.r, color.g, color.b);
+	unsigned int values[3];
+
+	for (size_t i = 0; i < ARRAY_SIZE(values); i++) {
+		values[i] = color[i] * 255.0f + 0.5f; /* 0 to 255, easier to read */
+	}
+	printk("LED %u %u %u\n", values[0], values[1], values[2]);
 }
 
 #endif

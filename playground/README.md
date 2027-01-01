@@ -2,11 +2,11 @@
 
 Try lamp programs in the browser: open `index.html`. Nothing to install. Tests: `node --test`.
 
-**This is an experiment.** The firmware doesn't read these bytes yet, and the format may still change.
+The lamp runs these same bytes. This file describes the format, and `lamp.js` is the reference: the tests in `firmware/test/` compare the lamp's C code with it. To send a program to a real lamp from Linux, see [`cli/`](../cli/README.md).
 
 | File | What is in it |
 |---|---|
-| `lamp.js` | Text to bytes (the phone's job, to be moved to Kotlin) and bytes to light (the lamp's job, to be moved to C) |
+| `lamp.js` | Text to bytes (the phone's job, to be moved to Kotlin) and bytes to light (the lamp's job, in C in `firmware/source/src/`) |
 | `examples.js` | Example programs |
 | `index.html` | The page |
 
@@ -54,4 +54,4 @@ Here the fade leads *to* the colour, while people write the fade that comes *aft
 - For the same reason, one check when the program arrives (`check()`) proves that the stack stays within bounds. The machine itself then needs no checks.
 - Dividing by 0 gives 0. A result that is not a number, or is infinite, is stored in a variable as 0.
 - `%` never gives a negative result for a positive divisor, so `-10 % 360` is 350.
-- A step lasts at least 0.02 s. Longer steps wake the chip less often.
+- Times are rounded to whole milliseconds, and in both kinds of program a step lasts at least 0.02 s. Longer steps wake the chip less often.

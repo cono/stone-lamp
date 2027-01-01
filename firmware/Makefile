@@ -7,6 +7,7 @@ TARGET := xiao_ble
 LABEL  := XIAO-SENSE
 APP    := source
 BUILD  := build-xiao
+HOST   := build-host
 WAIT   ?= 30
 SHELL_CMD := $(shell echo $$SHELL)
 
@@ -17,7 +18,7 @@ WEST  := $(NCS) west
 # west can't continue after a failed configuration, so start clean then
 FRESH := $(if $(wildcard $(BUILD)/build.ninja),,-p always)
 
-.PHONY: build check-heat mount flash shell clean
+.PHONY: build check-heat test mount flash check-start shell clean
 .NOTPARALLEL:
 
 ##@ Development
@@ -36,12 +37,20 @@ check-heat:
 		echo "Check reg0 and reg1 in $(APP)/boards/xiao_ble.overlay."; exit 1; }
 	@echo "Heat fix is in: both DC-DC converters are off."
 
+# Plain C with no Zephyr, so this computer's compiler can build and check it.
+test: ## Test the lamp's logic on this computer
+	@mkdir -p $(HOST)
+	gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I$(APP)/src \
+		-o $(HOST)/host test/host.c \
+		$(addprefix $(APP)/src/,program.c player.c button.c modes.c effects.c) -lm
+	node --test test/test.js
+
 shell: ## Open your shell with the toolchain ready, for manual west commands
 	@echo "Toolchain $(NCS_VERSION) shell. Type exit to leave."
 	@env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL $(NCS) env $(SHELL_CMD) || true
 
-clean: ## Delete the build folder
-	rm -rf $(BUILD)
+clean: ## Delete the build folders
+	rm -rf $(BUILD) $(HOST)
 
 ##@ Board
 mount: ## Wait for the bootloader drive and mount it
@@ -55,8 +64,23 @@ mount: ## Wait for the bootloader drive and mount it
 	@findmnt -S "$$(readlink -f $(DRIVE))" >/dev/null || udisksctl mount -b $(DRIVE)
 
 flash: build mount ## Build, mount and copy the firmware to the XIAO
-	cp $(OUT)/zephyr.uf2 "$$(findmnt -nro TARGET -S "$$(readlink -f $(DRIVE))")/"
-	@echo "Flashed."
+	@dir="$$(findmnt -nro TARGET -S "$$(readlink -f $(DRIVE))")"; \
+		echo "Copying to $$dir"; cp $(OUT)/zephyr.uf2 "$$dir/" && { sync -f "$$dir" 2>/dev/null || true; }
+	@$(MAKE) --no-print-directory check-start
+
+# cp can't tell whether the program arrived. After a whole copy the board starts
+# it and the drive goes away; after a broken one the drive comes back. Linux
+# reports write errors in both cases, so they say nothing.
+check-start:
+	@n=0; while [ -e $(DRIVE) ]; do \
+		n=$$((n+1)); [ $$n -le 20 ] || { echo "NOT flashed: the board did not restart. Try again."; exit 1; }; \
+		sleep 1; \
+	done
+	@n=0; while [ $$n -lt 5 ]; do \
+		[ ! -e $(DRIVE) ] || { echo "NOT flashed: the copy broke off. Check the cable, then try again."; exit 1; }; \
+		n=$$((n+1)); sleep 1; \
+	done
+	@echo "The board has left the bootloader. If the LED showed red, green, blue, it is flashed. If not, try again."
 
 ##- WAIT=60   Seconds to wait for the drive, default 30
 

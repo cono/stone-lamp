@@ -50,6 +50,11 @@ test('awkward maths never leaves the lamp without a number', () => {
   assert.deepEqual(step, { color: [0, 0, 0], fade: 0, hold: 0.02 });
 });
 
+test('% is exact also for huge numbers', () => {
+  assert.equal(value('exp(50) % 7'), 2);
+  assert.equal(value('5 % exp(1000)'), 0); // an infinite divisor gives no number
+});
+
 test('mistakes are explained', () => {
   const says = (text, pattern) => assert.throws(() => compileFormula(text), pattern);
   says('x = 1', /Set a colour/);
@@ -85,6 +90,16 @@ test('steps fade, hold and stop after the last repeat', () => {
   assert.deepEqual(p.colorAt(3.5), [0, 0, 1]);
   assert.deepEqual(p.colorAt(4.5), [1, 0, 0]);
   assert.equal(p.colorAt(8), null);                  // each round lasts 4 s
+});
+
+test('a step lasts at least 0.02 s, also in simple programs', () => {
+  const p = new Player(Uint8Array.of(1,0,0, 255,0,0, 0,0,0, 0,0,0));
+  assert.deepEqual(p.colorAt(1), [1, 0, 0]);
+});
+
+test('times are whole milliseconds', () => {
+  const step = new Machine(compileFormula('rgb(0,0,0); fade(0.0104); hold(0.0206)')).step(0);
+  assert.deepEqual([step.fade, step.hold], [0.01, 0.021]);
 });
 
 test('variables survive from one step to the next', () => {

@@ -7,7 +7,7 @@
 
 const KIND_STEPS = 1, KIND_FORMULA = 2;
 const MAX_BYTES = 512, MAX_STACK = 16, MAX_VARS = 4, MAX_STEPS = 32;
-const MAX_SECONDS = 3600, MIN_STEP = 0.02;
+const MAX_SECONDS = 3600, MIN_STEP_MS = 20;
 
 /* name: [opcode, values taken from the stack, values put back] */
 const OPS = {
@@ -231,7 +231,20 @@ function check(bytes) {
 
 const f32 = Math.fround;
 const clamp = (x, low, high) => (x > low ? (x < high ? x : high) : low); // NaN gives low
-const floorMod = (a, b) => (b === 0 ? 0 : a - b * Math.floor(a / b));
+/* `a % b` is exact for any size. The sign then follows the divisor. */
+function floorMod(a, b) {
+  if (b === 0) return 0;
+  if (!Number.isFinite(b)) return NaN;
+  const rest = a % b;
+  return rest && (rest < 0) !== (b < 0) ? rest + b : rest;
+}
+
+/* Every step ends up here: times in whole milliseconds, and never too short. */
+function makeStep(color, fade, hold) {
+  const fadeMs = Math.round(fade * 1000);
+  const holdMs = Math.max(Math.round(hold * 1000), MIN_STEP_MS - fadeMs);
+  return { color, fade: fadeMs / 1000, hold: holdMs / 1000 };
+}
 
 function hsv(h, s, v) {
   h = floorMod(Number.isFinite(h) ? h : 0, 360) / 60;
@@ -303,8 +316,7 @@ class Machine {
       if (op.pushes) s[n++] = f32(r);
       i += op.extra;
     }
-    if (out.fade + out.hold < MIN_STEP) out.hold = MIN_STEP - out.fade;
-    return out;
+    return makeStep(out.color, out.fade, out.hold);
   }
 }
 
@@ -321,7 +333,7 @@ class StepList {
     if (this.repeats && this.played >= this.count * this.repeats) return null;
     const at = 3 + 9 * (this.played++ % this.count), byte = (i) => this.view.getUint8(at + i);
     const seconds = (i) => (byte(i) | (byte(i + 1) << 8) | (byte(i + 2) << 16)) / 1000;
-    return { color: [byte(0) / 255, byte(1) / 255, byte(2) / 255], fade: seconds(3), hold: seconds(6) };
+    return makeStep([byte(0) / 255, byte(1) / 255, byte(2) / 255], seconds(3), seconds(6));
   }
 }
 

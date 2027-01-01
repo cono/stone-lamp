@@ -1,0 +1,1 @@
+blue 3 fade 2, red 2 fade 2, yellow 5 fade 2
