@@ -25,7 +25,7 @@ Do not connect a battery to the board in this test.
 
 1. Plug the board straight into the computer with a cable that carries data.
 2. Run `make flash` in this folder. It builds the program and then waits for the board.
-3. Press the tiny RST button twice, quickly. A USB drive appears and the program is copied. Don't touch the board or the cable until `make` has finished.
+3. Press the tiny RST button twice, quickly. A USB drive appears and the program is copied. Don't touch the board or the cable until `make` has finished. The LED then shows red, green, blue.
 
 If it says `NOT flashed`, try another cable and repeat. The board can always be flashed again.
 
@@ -63,7 +63,7 @@ Only phones and computers that paired with the lamp can control it.
 
 [`cli/README.md`](../cli/README.md) lists the commands for sending programs. Serial Bluetooth Terminal, which the first test used, no longer works: the lamp now has its own Bluetooth service.
 
-- The lamp remembers 8 phones. A ninth replaces the one that has gone unused the longest.
+- The lamp remembers 8 phones. A ninth replaces an old one, usually the one that has gone unused the longest.
 - It takes one connection at a time.
 - Outside learning mode it refuses to pair, and closes a connection from a stranger after 5 seconds. The light doesn't react.
 - After "forget all phones", a phone must also forget the lamp in its own Bluetooth settings before it can pair again.

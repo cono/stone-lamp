@@ -224,6 +224,18 @@ test('pair() tries again when the connection breaks before or during pairing', a
   assert.equal(child.lines.length, 3);
 });
 
+test('pair() calls only AuthenticationFailed a refusal', async () => {
+  for (const error of ['AuthenticationTimeout', 'AuthenticationRejected', 'InProgress']) {
+    const answers = [`Failed to pair: org.bluez.Error.${error}\n`, 'Pairing successful\n'];
+    const { spawn, child } = shell((line) => line.startsWith('pair ') && answers.shift());
+    await pair(DEVICE, { spawn });
+    assert.equal(child.lines.length, 2, error);
+  }
+  const { spawn, child } = shell((line) => line.startsWith('pair ') && 'Failed to pair: org.bluez.Error.AlreadyExists\n');
+  await assert.rejects(pair(DEVICE, { spawn }), /already paired.*cli\/lamp forget/);
+  assert.equal(child.lines.length, 1);
+});
+
 test('pair() gives up when nothing answers, and ends bluetoothctl', async () => {
   const { spawn, child } = shell();
   await assert.rejects(pair(DEVICE, { spawn, ms: 50 }), /took too long/);

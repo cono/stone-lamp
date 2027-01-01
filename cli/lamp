@@ -144,7 +144,7 @@ async function useLamp({ name, bytes }, path, { run, spawn }) {
     }
     default: /* steps, formula, raw */
       bluez.write(program, bytes, run);
-      console.log(`Sent ${bytes.length} bytes. The lamp has saved the program.`);
+      console.log(`Sent ${bytes.length} bytes. The lamp plays the program.`);
   }
 }
 

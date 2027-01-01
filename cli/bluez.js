@@ -196,12 +196,13 @@ async function pair(devicePath, { spawn: start = spawn, ms = PAIR_MS } = {}) {
         await sleep(POLL_MS); /* time to hear it */
         throw new BluetoothError('Pairing took too long. Is the lamp still breathing blue, and close by?');
       }
-      /* BlueZ connects first, then pairs. It says plain "Failed" if the connection never
-       * came about, and "AuthenticationCanceled" if it broke while pairing. A lamp that
-       * refuses gives "AuthenticationFailed".
+      if (/AlreadyExists/.test(answer)) {
+        throw new BluetoothError('This computer is already paired with the lamp. To pair again, first run: cli/lamp forget');
+      }
+      /* Only this one means that the lamp refused. BlueZ connects first, then pairs, and the
+       * others come from a connection that failed ("Failed") or broke ("AuthenticationCanceled").
        */
-      const noConnection = /Connection|not available|Error\.(Failed|AuthenticationCanceled)\b/.test(answer);
-      if (!noConnection) {
+      if (/AuthenticationFailed/.test(answer)) {
         throw new BluetoothError('The lamp did not accept the pairing. It must be off, then hold its button ' +
           `for about a second until it breathes blue, and run: cli/lamp pair (${answer.trim()})`);
       }

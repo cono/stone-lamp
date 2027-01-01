@@ -51,7 +51,7 @@ A battery night lamp that lights a natural stone from below, and the Android app
 2. **Sleep timer:** choose how long a program runs before the lamp switches itself off, for example 2 hours while falling asleep. The firmware can't do this yet; only colour steps can have a repeat count.
 3. **Witch mode:** the hue follows the side my hand is on, and the brightness follows how close it is. Only the app or a long press while the lamp is on starts it, because the sensors use battery. Until the sensor is connected, the firmware shows a fast rainbow instead.
 
-Undecided: a buzzer that gets more annoying as hands come closer, and whether the lamp should accept connections only from remembered phones outside learning mode. Today a stranger can take the only connection for 5 s at a time, and when all 8 places are full, a stranger's refused pairing makes the lamp forget the least recently used phone.
+Undecided: a buzzer that gets more annoying as hands come closer, and whether the lamp should accept connections only from remembered phones outside learning mode. Today a stranger can take the only connection for 5 s at a time, and when all 8 places are full, a stranger's refused pairing makes the lamp forget an old phone, usually the least recently used one.
 
 ## How the app talks to the lamp
 
@@ -67,9 +67,13 @@ The design and its reasons are in `docs/superpowers/specs/2026-12-30-lamp-protoc
 | Info | `9c47de7d` | read | Format version (1 byte, now 1), then the largest program (2 bytes, little-endian) |
 
 - **The phone compiles, the lamp runs bytes.** A program is colour steps (at most 32) or a formula that calculates the next step (at most 4 variables; say so in the app's help). `playground/README.md` describes the bytes, and `playground/lamp.js` is the compiler to port to Kotlin.
-- Every write is confirmed. Error `0x80` means a bad program, `0x81` an unknown state, `0xfc` a phone that may not control the lamp. After an error nothing has changed.
+- Every write is confirmed. After an error nothing has changed:
+  - `0x80`: bad program. `0x81`: unknown state.
+  - `0x05` or `0x0f`: not paired, or not encrypted yet. If the lamp has forgotten the phone, encrypting fails; expect this error or a lost connection (not tried with Android yet).
+  - `0xfc`: encrypted, but pairing has not finished.
+- State read straight after a write can still be the old value for about 0.1 s. Watch State instead of reading it back.
 - A good program is saved and starts to play, also when the lamp was off. Programs play forever, except colour steps with a repeat count such as `x10`.
-- **Pairing** works only in learning mode, which lasts 60 s and ends after one phone. There is no code to compare. State and Program need it; Info doesn't. Write only after pairing has finished: a write before that gets `0xfc`.
+- **Pairing** works only in learning mode, which lasts 60 s and ends after one phone. There is no code to compare. State and Program need it; Info doesn't. Write only after pairing has finished.
 - The lamp remembers 8 phones. Outside learning mode it closes a connection that isn't encrypted within 5 s.
 - A phone that the lamp has forgotten must forget the lamp in its Bluetooth settings too, before it can pair again.
 

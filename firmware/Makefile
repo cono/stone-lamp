@@ -64,8 +64,8 @@ mount: ## Wait for the bootloader drive and mount it
 	@findmnt -S "$$(readlink -f $(DRIVE))" >/dev/null || udisksctl mount -b $(DRIVE)
 
 flash: build mount ## Build, mount and copy the firmware to the XIAO
-	cp $(OUT)/zephyr.uf2 "$$(findmnt -nro TARGET -S "$$(readlink -f $(DRIVE))")/"
-	@sync 2>/dev/null || true
+	@dir="$$(findmnt -nro TARGET -S "$$(readlink -f $(DRIVE))")"; \
+		echo "Copying to $$dir"; cp $(OUT)/zephyr.uf2 "$$dir/" && { sync -f "$$dir" 2>/dev/null || true; }
 	@$(MAKE) --no-print-directory check-start
 
 # cp can't tell whether the program arrived. After a whole copy the board starts
@@ -80,7 +80,7 @@ check-start:
 		[ ! -e $(DRIVE) ] || { echo "NOT flashed: the copy broke off. Check the cable, then try again."; exit 1; }; \
 		n=$$((n+1)); sleep 1; \
 	done
-	@echo "Copied, and the board has restarted. The LED should have shown red, green, blue."
+	@echo "The board has left the bootloader. If the LED showed red, green, blue, it is flashed. If not, try again."
 
 ##- WAIT=60   Seconds to wait for the drive, default 30
 
