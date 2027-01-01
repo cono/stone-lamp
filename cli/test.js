@@ -7,7 +7,7 @@ const { PassThrough } = require('node:stream');
 const {
   BluetoothError, ready, findPaths, find, connect, read, write, pair, forget, watch, valueParser,
 } = require('./bluez.js');
-const { parseCommand, stateName, explain } = require('./lamp');
+const { parseCommand, stateName, explain, perform } = require('./lamp');
 const { compileFormula, compileSteps } = require('../playground/lamp.js');
 
 const SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
@@ -350,4 +350,73 @@ test('a compile mistake shows the compiler message and fails', () => {
   const { status, stderr } = lamp('steps', 'mauve 3');
   assert.equal(status, 1);
   assert.equal(stderr, 'I don\'t know the colour "mauve"\n');
+});
+
+const NOT_PAIRED = "Not paired. Hold the lamp's button for a second while it is off, then run: cli/lamp pair";
+const STALE = '/org/bluez/hci0/dev_10_00_00_00_00_01';
+const LIVE = '/org/bluez/hci0/dev_10_00_00_00_00_02';
+
+/* A lamp as BlueZ lists it. It has an RSSI only while a search hears it. */
+const entry = ({ paired = false, heard = false } = {}) => ({
+  'org.bluez.Device1': {
+    Name: s('Stone Lamp'), Paired: { type: 'b', data: paired },
+    ...(heard && { RSSI: { type: 'n', data: -60 } }),
+  },
+});
+
+/* A computer whose BlueZ knows these lamps, and can reach none of them. */
+const knows = (lamps) => {
+  const methods = [];
+  const run = (command, args) => {
+    if (command === 'systemctl') return 'active\n';
+    if (args.includes('GetManagedObjects')) {
+      return JSON.stringify(managed({ '/org/bluez/hci0': { 'org.bluez.Adapter1': { Powered: { type: 'b', data: true } } }, ...lamps }));
+    }
+    const at = args.indexOf('org.bluez.Device1');
+    methods.push(`${args[at + 1]} ${args[at - 1]}`);
+    if (args[at + 1] === 'Connect') throw Object.assign(new Error('Command failed'), { stderr: 'Call failed: out of reach' });
+    return '';
+  };
+  return { run, methods };
+};
+
+test('without a pairing, a command stops at once: no search, no connection', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const name of ['on', 'off', 'witch', 'status', 'watch', 'read', 'steps', 'formula', 'raw']) {
+    const { run, methods } = knows({ [STALE]: entry({ heard: true }) });
+    const spawn = () => assert.fail(`${name} started bluetoothctl`);
+    await assert.rejects(perform({ name, bytes: Uint8Array.of(1) }, { run, spawn }),
+      (e) => e instanceof BluetoothError && e.message === NOT_PAIRED, name);
+    assert.deepEqual(methods, [], name);
+  }
+});
+
+test('a command connects to the paired lamp, whatever else has its name', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { run, methods } = knows({ [STALE]: entry({ heard: true }), [LIVE]: entry({ paired: true }) });
+  const spawn = () => assert.fail('a paired lamp needs no search');
+  await assert.rejects(perform({ name: 'status' }, { run, spawn }), /Can't connect/);
+  assert.deepEqual([...new Set(methods)], [`Connect ${LIVE}`, `Disconnect ${LIVE}`]);
+});
+
+test('find() takes the lamp that is heard now, not an old entry', async () => {
+  const { run } = knows({ [STALE]: entry(), [LIVE]: entry({ heard: true }) });
+  assert.equal(await find(15, { run, spawn: shell().spawn }), LIVE);
+});
+
+test('find() does not give an old entry when no lamp is heard', async () => {
+  const { run } = knows({ [STALE]: entry() });
+  await assert.rejects(find(1, { run, spawn: shell().spawn }), /Can't find/);
+});
+
+test('pair says "Connecting..." before it searches', async (t) => {
+  const happened = [];
+  t.mock.method(console, 'error', (text) => happened.push(text));
+  const { run } = knows({});
+  const spawn = () => {
+    happened.push('search');
+    throw new BluetoothError('enough');
+  };
+  await assert.rejects(perform({ name: 'pair' }, { run, spawn }), /enough/);
+  assert.deepEqual(happened, ['Connecting...', 'search']);
 });

@@ -96,10 +96,15 @@ function findPaths(objects, serviceUuid, devicePath) {
   return { device: Device.data, values };
 }
 
-/* The lamps BlueZ knows, also ones that are not here now. */
+/* The lamps BlueZ knows, also ones that are not here now. `live` is true for
+ * one that is here: a search hears it (only then it has a signal strength,
+ * RSSI), or it is connected.
+ */
 const known = (run) => ofKind(managedObjects(run), DEVICE)
   .filter(([, it]) => it.Name?.data === NAME)
-  .map(([path, it]) => ({ path, paired: Boolean(it.Paired?.data) }));
+  .map(([path, it]) => ({
+    path, paired: Boolean(it.Paired?.data), live: it.RSSI !== undefined || Boolean(it.Connected?.data),
+  }));
 
 const CONTROL = /\x1b\[[0-9;]*[A-Za-z]/g; /* colours and cursor moves */
 
@@ -157,7 +162,7 @@ async function openAgent(start) {
   return shell;
 }
 
-/* Searches for the lamp. Returns its device path. */
+/* Searches for a lamp that is here now, not just remembered. Returns its device path. */
 async function find(seconds = 15, { run = execFileSync, spawn: start = spawn } = {}) {
   ready(run);
   const scanner = openShell([], start);
@@ -167,7 +172,7 @@ async function find(seconds = 15, { run = execFileSync, spawn: start = spawn } =
     while (Date.now() < end) {
       await sleep(POLL_MS);
       if (scanner.stopped) throw new BluetoothError(`${scanner.stopped} before the lamp was found`);
-      const [lamp] = known(run);
+      const lamp = known(run).find((it) => it.live);
       if (lamp) return lamp.path;
     }
     throw new BluetoothError(`Can't find "${NAME}". Is it powered, close by, and not connected to a phone?`);

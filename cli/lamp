@@ -11,6 +11,7 @@ const STATE = SERVICE.replace('9c47de7a', '9c47de7b');
 const PROGRAM = SERVICE.replace('9c47de7a', '9c47de7c');
 const STATES = ['off', 'program', 'witch']; /* the State byte is the place in this list */
 const STATE_COMMANDS = ['off', 'on', 'witch']; /* and here */
+const NOT_PAIRED = "Not paired. Hold the lamp's button for a second while it is off, then run: cli/lamp pair";
 
 const HELP = `Controls the Stone Lamp from this computer.
 
@@ -71,7 +72,7 @@ function explain(error) {
     return 'The lamp does not trust this computer yet. Pair again: cli/lamp pair';
   }
   if (/Not paired|NotPermitted|Not ?Authorized|Authentication|ATT error: 0x0[58f]\b/i.test(message)) {
-    return "Not paired. Hold the lamp's button for a second while it is off, then run: cli/lamp pair";
+    return NOT_PAIRED;
   }
   return message;
 }
@@ -91,9 +92,9 @@ function printProgram(bytes) {
 let device = null; /* connected, or about to be */
 let watching = null; /* the AbortController of `watch` */
 
-function hangUp() {
+function hangUp(run) {
   try {
-    bluez.disconnect(device);
+    bluez.disconnect(device, run);
   } catch (error) {
     console.error(`Warning: could not disconnect. ${error.message}`);
   }
@@ -113,8 +114,8 @@ function forgetLamp() {
     : 'This computer does not know a lamp: nothing to forget.');
 }
 
-async function useLamp({ name, bytes }, path) {
-  const paths = bluez.findPaths(bluez.managedObjects(), SERVICE, path);
+async function useLamp({ name, bytes }, path, { run, spawn }) {
+  const paths = bluez.findPaths(bluez.managedObjects(run), SERVICE, path);
   if (!paths) {
     throw new bluez.BluetoothError('The lamp has no lamp service. Is its firmware old? ' +
       'If not, run cli/lamp forget and pair again.');
@@ -122,14 +123,14 @@ async function useLamp({ name, bytes }, path) {
   const state = paths.values.get(STATE), program = paths.values.get(PROGRAM);
   switch (name) {
     case 'on': case 'off': case 'witch':
-      bluez.write(state, bytes);
+      bluez.write(state, bytes, run);
       console.log(stateName(bytes[0])); /* a read just now can still give the old one */
       break;
     case 'status':
-      console.log(stateName(bluez.read(state)[0]));
+      console.log(stateName(bluez.read(state, run)[0]));
       break;
     case 'read':
-      printProgram(bluez.read(program));
+      printProgram(bluez.read(program, run));
       break;
     case 'watch': {
       let last;
@@ -137,47 +138,61 @@ async function useLamp({ name, bytes }, path) {
         if (byte !== last) console.log(stateName(last = byte));
       };
       watching = new AbortController();
-      await bluez.watch(state, show, { signal: watching.signal, onStart: () => show(bluez.read(state)) });
+      await bluez.watch(state, show,
+        { signal: watching.signal, onStart: () => show(bluez.read(state, run)), run, spawn });
       break;
     }
     default: /* steps, formula, raw */
-      bluez.write(program, bytes);
+      bluez.write(program, bytes, run);
       console.log(`Sent ${bytes.length} bytes. The lamp has saved the program.`);
   }
 }
 
-async function run(command) {
-  const { name } = command;
-  if (name === 'forget') return forgetLamp();
-  bluez.ready();
-  if (name === 'pair' && bluez.known().some((lamp) => lamp.paired)) {
+/* The lamp this computer is paired with. Without a pairing there is nothing to
+ * try: the lamp would hang up, or BlueZ would start pairing by itself.
+ */
+function pairedLamp(run) {
+  const lamp = bluez.known(run).find((it) => it.paired);
+  if (!lamp) throw new bluez.BluetoothError(NOT_PAIRED);
+  return lamp.path;
+}
+
+async function pairLamp(io) {
+  if (bluez.known(io.run).some((lamp) => lamp.paired)) {
     console.log('This computer is already paired with the lamp. To pair again, first run: cli/lamp forget');
     return;
   }
-  const path = await bluez.find();
+  console.error('Connecting...'); /* the search can take a while too */
+  device = await bluez.find(15, io);
+  try {
+    await bluez.pair(device, { spawn: io.spawn });
+    console.log('Paired with the lamp.');
+  } finally {
+    hangUp(io.run);
+  }
+}
+
+/* `io` can hold stand-ins for `run` and `spawn`, for tests. */
+async function perform(command, io = {}) {
+  const { name } = command;
+  if (name === 'forget') return forgetLamp();
+  bluez.ready(io.run);
+  if (name === 'pair') return pairLamp(io);
+  const path = pairedLamp(io.run); /* BlueZ remembers where it is: no search */
   console.error('Connecting...');
   device = path;
-  if (name === 'pair') {
-    try {
-      await bluez.pair(path);
-      console.log('Paired with the lamp.');
-    } finally {
-      hangUp();
-    }
-    return;
-  }
-  await bluez.connect(path); /* leaves nothing open if it fails */
+  await bluez.connect(path, io.run); /* leaves nothing open if it fails */
   try {
-    await useLamp(command, path);
+    await useLamp(command, path, io);
   } finally {
-    hangUp();
+    hangUp(io.run);
   }
 }
 
 async function main() {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, interrupted);
   try {
-    await run(parseCommand(process.argv.slice(2), (file) => fs.readFileSync(file, 'utf8')));
+    await perform(parseCommand(process.argv.slice(2), (file) => fs.readFileSync(file, 'utf8')));
   } catch (error) {
     const expected = error instanceof bluez.BluetoothError || error instanceof LampError ||
       error instanceof UsageError || error.syscall; /* a file that can't be read */
@@ -188,4 +203,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { parseCommand, stateName, explain };
+module.exports = { parseCommand, stateName, explain, perform };
