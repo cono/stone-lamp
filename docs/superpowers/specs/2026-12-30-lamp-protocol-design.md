@@ -1,6 +1,6 @@
 # Lamp protocol: design
 
-Status: waiting for approval.
+Status: approved on 2027-01-01.
 
 ## Why
 
@@ -105,7 +105,7 @@ Pairing has no code to compare, because the lamp has no screen. Someone with spe
 
 - The checker, the machine and the player are plain C without Zephyr, so they compile and run on the computer. The tests run the same programs through C and `lamp.js` and compare bytes accepted, steps and colours.
 - The button table is tested the same way, row by row.
-- In the simulator: a program longer than one Bluetooth packet, and longer than 256 bytes, arrives whole and survives a restart.
+- On the real board, through the command-line tool: a program of about 500 bytes, longer than one Bluetooth packet, arrives whole and survives a power cut. (The Bluetooth simulator is not installed on this computer.)
 - On the real board, with the command-line tool and once more with a phone: pair in learning mode, get refused outside it, pair again after "forget" on the phone, erase all phones and see the old one refused, stay paired after a power cut, and pair a second phone.
 - `make build` still confirms that both DC/DC converters are off. With them on, the dev board gets very hot.
 
