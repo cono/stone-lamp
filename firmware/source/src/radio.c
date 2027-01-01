@@ -24,7 +24,7 @@
 #define ERR_BAD_PROGRAM BT_GATT_ERR(0x80)
 #define ERR_BAD_STATE   BT_GATT_ERR(0x81)
 
-/* How long a phone may stay connected before the connection is encrypted.
+/* How long a phone may stay connected before it has encrypted or paired.
  * Longer while learning: a person has to agree on the phone.
  */
 #define ENCRYPT_MS       (5 * 1000)
@@ -44,9 +44,14 @@ static struct bt_conn *phone;
 
 /* About this one connection. Starts empty for each phone. */
 static struct {
-	int64_t encrypt_by; /* uptime at which an unfinished connection is closed */
+	int64_t trust_by; /* uptime at which the connection is closed if not trusted */
+	/* The phone may control the lamp: it was remembered before, or has paired
+	 * on this connection. Encrypted is not enough, because a phone that is
+	 * still pairing, or has failed to, is encrypted too.
+	 */
+	bool trusted;
 	bool encrypted;
-	enum { NOT_PAIRING, PAIRING, PAIRED } pairing; /* a new pairing, not an old one */
+	enum { NOT_TRIED, RUNNING, FAILED } pairing; /* a new pairing on this connection */
 	bool closing; /* the lamp is ending it: nothing from this phone counts any more */
 } link;
 
@@ -61,14 +66,14 @@ static bt_addr_le_t late_phone;
 static void limit_over(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(limit_work, limit_over);
 
-static bool is_closing(struct bt_conn *conn)
+static bool may_control(struct bt_conn *conn)
 {
-	bool closing;
+	bool may;
 
 	k_mutex_lock(&phone_lock, K_FOREVER);
-	closing = conn != phone || link.closing;
+	may = conn == phone && link.trusted && !link.closing;
 	k_mutex_unlock(&phone_lock);
-	return closing;
+	return may;
 }
 
 /* The caller holds a reference to `conn`, so its place can't be given to
@@ -98,8 +103,7 @@ static void limit_over(struct k_work *work)
 	struct bt_conn *conn = NULL;
 
 	k_mutex_lock(&phone_lock, K_FOREVER);
-	if (phone && (link.closing || ((!link.encrypted || link.pairing == PAIRING) &&
-				       k_uptime_get() >= link.encrypt_by))) {
+	if (phone && (link.closing || (!link.trusted && k_uptime_get() >= link.trust_by))) {
 		conn = bt_conn_ref(phone);
 	}
 	k_mutex_unlock(&phone_lock);
@@ -110,7 +114,7 @@ static void limit_over(struct k_work *work)
 }
 
 /* Learning needs the only place, so it closes any connection. Otherwise only
- * a connection that is not encrypted, or is still pairing, has to go.
+ * a phone that is not trusted has to go.
  */
 static void set_access(bool learn, bool pair)
 {
@@ -122,7 +126,7 @@ static void set_access(bool learn, bool pair)
 	if (learn) {
 		new_phone = false; /* an old note */
 	}
-	if (phone && (learn || !link.encrypted || link.pairing == PAIRING)) {
+	if (phone && (learn || !link.trusted)) {
 		link.closing = true;
 		conn = bt_conn_ref(phone);
 	}
@@ -141,7 +145,7 @@ static enum bt_security_err pairing_accept(struct bt_conn *conn,
 	k_mutex_lock(&phone_lock, K_FOREVER);
 	accept = may_pair && conn == phone && !link.closing;
 	if (accept) {
-		link.pairing = PAIRING;
+		link.pairing = RUNNING;
 	}
 	k_mutex_unlock(&phone_lock);
 	return accept ? BT_SECURITY_ERR_SUCCESS : BT_SECURITY_ERR_PAIR_NOT_ALLOWED;
@@ -158,8 +162,7 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 	welcome = bonded && may_pair && conn == phone && !link.closing;
 	if (welcome) {
 		may_pair = false; /* here, so that no second phone slips in */
-		link.pairing = PAIRED;
-		link.encrypted = true;
+		link.trusted = true;
 		new_phone = true;
 	} else if (bonded) {
 		bt_addr_le_copy(&late_phone, bt_conn_get_dst(conn));
@@ -174,11 +177,20 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 
 static void pairing_failed(struct bt_conn *conn, enum bt_security_err reason)
 {
+	bool close = false;
+
 	k_mutex_lock(&phone_lock, K_FOREVER);
-	if (conn == phone && link.pairing == PAIRING) {
-		link.pairing = NOT_PAIRING; /* it may try again */
+	if (conn == phone && !link.trusted && link.pairing == RUNNING) {
+		link.pairing = FAILED;
+		/* Zephyr leaves the connection open and encrypted. If it is not
+		 * encrypted yet, the phone may try again.
+		 */
+		close = link.encrypted;
 	}
 	k_mutex_unlock(&phone_lock);
+	if (close) {
+		close_link(conn);
+	}
 }
 
 static void security_changed(struct bt_conn *conn, bt_security_t level, enum bt_security_err err)
@@ -188,8 +200,16 @@ static void security_changed(struct bt_conn *conn, bt_security_t level, enum bt_
 	k_mutex_lock(&phone_lock, K_FOREVER);
 	if (conn == phone && !err && level >= BT_SECURITY_L2) {
 		link.encrypted = true;
-		/* An already remembered phone must not take the new one's place. */
-		close = learning && link.pairing == NOT_PAIRING;
+		if (link.trusted || link.pairing == RUNNING) {
+			/* nothing new, or `pairing_complete` decides */
+		} else if (link.pairing == NOT_TRIED && !learning) {
+			link.trusted = true; /* only a remembered phone has a key */
+		} else {
+			/* A pairing that failed, or an already remembered phone,
+			 * which must not take the new one's place.
+			 */
+			close = true;
+		}
 	}
 	k_mutex_unlock(&phone_lock);
 	if (close) {
@@ -232,8 +252,8 @@ static ssize_t write_state(struct bt_conn *conn, const struct bt_gatt_attr *attr
 {
 	const uint8_t *value = buf;
 
-	if ((flags & BT_GATT_WRITE_FLAG_CMD) || is_closing(conn)) {
-		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed, or too late */
+	if ((flags & BT_GATT_WRITE_FLAG_CMD) || !may_control(conn)) {
+		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed, or not trusted */
 	}
 	if (offset != 0) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
@@ -264,8 +284,8 @@ static ssize_t read_program(struct bt_conn *conn, const struct bt_gatt_attr *att
 static ssize_t write_program(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			     const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
-	if ((flags & BT_GATT_WRITE_FLAG_CMD) || is_closing(conn)) {
-		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed, or too late */
+	if ((flags & BT_GATT_WRITE_FLAG_CMD) || !may_control(conn)) {
+		return BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED); /* not confirmed, or not trusted */
 	}
 	if (offset != 0) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
@@ -475,9 +495,11 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	phone = bt_conn_ref(conn);
 	memset(&link, 0, sizeof(link));
 	limit = learning ? ENCRYPT_LEARN_MS : ENCRYPT_MS;
-	link.encrypt_by = k_uptime_get() + limit;
+	link.trust_by = k_uptime_get() + limit;
 	/* Ask a remembered phone to encrypt, so that it makes it in time. An
-	 * unknown phone would show its owner a question about pairing.
+	 * unknown phone would show its owner a question about pairing. Zephyr
+	 * also asks a remembered phone that watches State, even while learning
+	 * (CONFIG_BT_GATT_AUTO_SEC_REQ). That does no harm: it is closed then.
 	 */
 	ask = !learning && bt_le_bond_exists(BT_ID_DEFAULT, bt_conn_get_dst(conn));
 	k_mutex_unlock(&phone_lock);
