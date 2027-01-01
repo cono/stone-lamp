@@ -187,3 +187,63 @@ test('steps of no length still take time', () => {
   const lines = host(['steps', String(STEPS)], [zero], 5000); // room for a busy computer
   assert.deepEqual(lines, [...Array(STEPS).fill('1.000000 0.000000 0.000000 0 20'), 'end']);
 });
+
+/* Calls the lamp's player `count` times, `every` ms apart. Lines are "r g b next_ms", with "end"
+ * in front when the program has ended. A next_ms of 0 means the player did not set it.
+ */
+function play(programs, every, count, start = 0) {
+  const lines = host(['play', String(every), String(count), String(start)], programs);
+  assert.equal(lines.length, programs.length * count);
+  return programs.map((_, i) => lines.slice(i * count, (i + 1) * count));
+}
+
+const ENDED = 'end 0.000000 0.000000 0.000000 0';
+
+test('every example shows the same colours', () => {
+  const programs = [];
+  for (const [kind, compile] of [['steps', compileSteps], ['formula', compileFormula]]) {
+    for (const [name, text] of Object.entries(EXAMPLES[kind])) programs.push([name, compile(text)]);
+  }
+  const every = 20, count = 60000 / every + 1;
+  const got = play(programs.map(([, bytes]) => bytes), every, count);
+  programs.forEach(([name, bytes], p) => {
+    const player = new Player(bytes, randomNumbers());
+    got[p].forEach((line, i) => {
+      // The playground adds up seconds, so a step can end a hair late there: ask 1 ns later.
+      const want = player.colorAt(i * every / 1000 + 1e-9);
+      const where = `${name}, at ${i * every} ms: lamp "${line}", playground ${JSON.stringify(want)}`;
+      if (!want) return assert.equal(line, ENDED, where);
+      line.split(' ').slice(0, 3).forEach((x, c) =>
+        assert.ok(Math.abs(Number(x) - want[c]) <= 0.0001, where));
+    });
+  });
+});
+
+test('the player says when to call it again', () => {
+  // red for 1 s, 2 s of fade and 1 s of blue, then both again without fades before red
+  const program = compileSteps('red 1 fade 2, blue 1 fade 0 x2');
+  const [seconds] = play([program], 1000, 11);
+  assert.equal(seconds[0], '1.000000 0.000000 0.000000 1000'); // the rest of the hold
+  assert.equal(seconds[1], '1.000000 0.000000 0.000000 20');   // a fade starts
+  assert.equal(seconds[2], '0.500000 0.000000 0.500000 20');
+  assert.equal(seconds[3], '0.000000 0.000000 1.000000 1000');
+  assert.notEqual(seconds[7].split(' ')[0], 'end');
+  assert.deepEqual(seconds.slice(8), Array(3).fill(ENDED));    // and it stays ended
+  const [, late] = play([program], 2990, 2)[0];
+  assert.equal(late.split(' ')[3], '10'); // only 10 ms of the fade are left
+});
+
+// After a month the time in the formula moves in steps of a quarter of a second.
+test('a program still plays after a month', () => {
+  const names = ['Breathing', 'Drifting sea'], month = 30 * 24 * 3600 * 1000;
+  const got = play(names.map((name) => compileFormula(EXAMPLES.formula[name])), 7, 1000, month);
+  got.forEach((lines, p) => {
+    for (const line of lines) {
+      const values = line.split(' ').map(Number), where = `${names[p]}: "${line}"`;
+      assert.equal(values.length, 4, where);
+      assert.ok(values.slice(0, 3).every((x) => x >= 0 && x <= 1), where);
+      assert.ok(values[3] >= 1 && values[3] <= 20, where);
+    }
+    assert.ok(new Set(lines.map((l) => l.slice(0, l.lastIndexOf(' ')))).size > 10, `${names[p]} stands still`);
+  });
+});

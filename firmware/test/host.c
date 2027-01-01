@@ -2,12 +2,15 @@
  * Reads one program per line, in hex, from stdin.
  *   host check     answers "ok" or "bad" for each program
  *   host steps N   prints up to N steps of each program, then "end"
+ *   host play EVERY_MS COUNT START_MS
+ *                  asks the player COUNT times, prints "r g b next_ms", "end" in front once ended
  */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "player.h"
 #include "program.h"
 
 static uint32_t seed;
@@ -19,14 +22,15 @@ static float next_random(void)
 	return (seed >> 8) / 16777216.0f;
 }
 
-static void do_check(const uint8_t *bytes, size_t len, long count)
+static void do_check(const uint8_t *bytes, size_t len, const long *args)
 {
-	(void)count;
+	(void)args;
 	puts(program_check(bytes, len) ? "ok" : "bad");
 }
 
-static void do_steps(const uint8_t *bytes, size_t len, long count)
+static void do_steps(const uint8_t *bytes, size_t len, const long *args)
 {
+	long count = args[0];
 	struct program_run run;
 	struct step step;
 	uint64_t t_ms = 0;
@@ -43,6 +47,28 @@ static void do_steps(const uint8_t *bytes, size_t len, long count)
 		t_ms += step.fade_ms + step.hold_ms;
 	}
 	puts("end");
+}
+
+static void do_play(const uint8_t *bytes, size_t len, const long *args)
+{
+	long every_ms = args[0], count = args[1], start_ms = args[2];
+	struct player player;
+
+	if (!program_check(bytes, len)) {
+		puts("bad");
+		return;
+	}
+	seed = 1;
+	player_start(&player, bytes, len, next_random);
+	player.start_ms = start_ms; /* so that a late start does not play all that time */
+	for (long i = 0; i < count; i++) {
+		float color[3] = {-1.0f, -1.0f, -1.0f}; /* shows if the player leaves them */
+		uint32_t next_ms = 0;
+		bool playing = player_color(&player, start_ms + i * every_ms, color, &next_ms);
+
+		printf("%s%.6f %.6f %.6f %" PRIu32 "\n", playing ? "" : "end ", color[0], color[1],
+		       color[2], next_ms);
+	}
 }
 
 /* Turns a line of hex into exactly as many bytes, so reading past them is caught. */
@@ -70,13 +96,18 @@ int main(int argc, char **argv)
 {
 	static const struct {
 		const char *name;
-		void (*run)(const uint8_t *bytes, size_t len, long count);
+		void (*run)(const uint8_t *bytes, size_t len, const long *args);
 	} modes[] = {
 		{"check", do_check},
 		{"steps", do_steps},
+		{"play", do_play},
 	};
 	char line[4096];
-	long count = argc > 2 ? strtol(argv[2], NULL, 10) : 0;
+	long args[3] = {0}; /* the numbers after the mode */
+
+	for (int i = 2; i < argc && i < 5; i++) {
+		args[i - 2] = strtol(argv[i], NULL, 10);
+	}
 
 	for (size_t m = 0; argc > 1 && m < sizeof(modes) / sizeof(modes[0]); m++) {
 		if (strcmp(argv[1], modes[m].name) != 0) {
@@ -86,11 +117,11 @@ int main(int argc, char **argv)
 			size_t len;
 			uint8_t *bytes = from_hex(line, &len);
 
-			modes[m].run(bytes, len, count);
+			modes[m].run(bytes, len, args);
 			free(bytes);
 		}
 		return 0;
 	}
-	fprintf(stderr, "usage: host check | host steps N\n");
+	fprintf(stderr, "usage: host check | host steps N | host play EVERY_MS COUNT START_MS\n");
 	return 2;
 }

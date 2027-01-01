@@ -41,7 +41,7 @@ check-heat:
 test: ## Test the lamp's logic on this computer
 	@mkdir -p $(HOST)
 	gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I$(APP)/src \
-		-o $(HOST)/host test/host.c $(APP)/src/program.c -lm
+		-o $(HOST)/host test/host.c $(APP)/src/program.c $(APP)/src/player.c -lm
 	node --test test/test.js
 
 shell: ## Open your shell with the toolchain ready, for manual west commands
