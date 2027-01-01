@@ -1,6 +1,6 @@
 #pragma once
 
-#include "program.h"
-
 int led_init(void);
-void led_set(struct rgb color);
+
+/* Red, green and blue, 0 to 1. */
+void led_set(const float color[3]);
